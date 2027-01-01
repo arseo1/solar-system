@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='9' fill='%23ffab2e'/></svg>" />
+    <link rel="preconnect" href="https://server.arcgisonline.com" crossorigin />
+    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin />
+    <link rel="preconnect" href="https://s3.amazonaws.com" crossorigin />
+    <title>Interactive Solar System</title>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <header id="title">
+      <h1>Solar System</h1>
+      <p>Drag to rotate · scroll to zoom · click a planet to visit it, then click its surface to strike it with a meteor</p>
+    </header>
+
+    <aside id="info" hidden>
+      <button id="close" type="button" aria-label="Back to overview">← Overview</button>
+      <h2 id="info-name"></h2>
+      <p id="info-type"></p>
+      <div id="info-temp" hidden>
+        <div><span>Coldest</span><b id="cold"></b><small id="cold-where"></small></div>
+        <div><span>Hottest</span><b id="hot"></b><small id="hot-where"></small></div>
+      </div>
+      <dl id="info-stats"></dl>
+      <p id="info-live"></p>
+      <p id="info-fact"></p>
+      <button id="open-map" type="button" hidden>Open real map</button>
+      <button id="land" type="button" hidden>Fly over the surface</button>
+    </aside>
+
+    <section id="explorer" aria-label="Map" hidden></section>
+
+    <dialog id="compare">
+      <form method="dialog"><h2>Compare planets</h2><button>Close</button></form>
+      <div class="scroll"><table></table></div>
+      <p>Giant planets have no surface, so their coldest value is in the clouds and their hottest is an estimate for the core. The Sun’s speed is its trip around the galaxy.</p>
+      <p>Planet textures: <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>,
+        <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Satellite orbits:
+        <a href="https://db.satnogs.org/" target="_blank" rel="noopener">SatNOGS DB</a> (CC BY-SA 4.0) and CelesTrak.</p>
+    </dialog>
+
+    <nav id="scales" aria-label="Zoom level"></nav>
+    <button id="enter-planet" type="button" hidden></button>
+    <div id="credit" hidden></div>
+    <div id="fade"></div>
+    <div id="toast" role="status"></div>
+    <div id="crosshair" hidden></div>
+    <canvas id="radar" width="360" height="360" aria-label="Radar" hidden></canvas>
+
+    <section id="hud" aria-label="Flight display" hidden>
+      <div class="score in-space">
+        <span>Score</span>
+        <b id="hud-score">0</b>
+        <small>Best <span id="hud-best">0</span> · <span id="hud-count">0</span> destroyed</small>
+      </div>
+      <div class="readout">
+        <span id="hud-place" class="on-surface"></span>
+        <label id="city-row" class="on-surface" hidden>Go to <select id="city-pick"></select></label>
+        <span>Speed <b id="hud-speed"></b></span>
+        <span class="in-space">Nearest <b id="hud-near"></b></span>
+        <span class="in-space">Its speed <b id="hud-orbit"></b></span>
+        <span class="in-space">Asteroids <b id="hud-belt"></b></span>
+        <span class="street-only">Street <b id="hud-street"></b></span>
+        <span class="on-surface air-only">Altitude <b id="hud-altitude"></b></span>
+        <span class="on-surface air-only">Below you <b id="hud-below"></b></span>
+      </div>
+      <div id="street-row" class="on-surface" hidden>
+        <button id="street" type="button">🚗 Drive here</button>
+        <button id="daytime" type="button">Day</button>
+        <button id="radio" type="button" class="street-only">Radio: on</button>
+      </div>
+      <ul class="street-only">
+        <li><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd> go / brake, back</li>
+        <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> steer</li>
+        <li><kbd>Shift</kbd> faster, or run</li>
+        <li><kbd>Space</kbd> handbrake · <kbd>H</kbd> horn</li>
+        <li><kbd>G</kbd> get in or out of a car</li>
+        <li><kbd>T</kbd> day, sunset, night · <kbd>R</kbd> radio</li>
+        <li><kbd>V</kbd> back to the ship</li>
+        <li>Drag to look around · scroll to zoom</li>
+      </ul>
+      <ul class="air-only">
+        <li><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd> forward / back</li>
+        <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> turn</li>
+        <li><kbd>E</kbd> <kbd>Q</kbd> climb / dive</li>
+        <li><kbd>Z</kbd> <kbd>C</kbd> roll</li>
+        <li class="in-space"><kbd>Space</kbd> or hold mouse to fire</li>
+        <li><kbd>Shift</kbd> boost</li>
+        <li class="in-space">Scroll to zoom the camera</li>
+        <li class="on-surface city-only"><kbd>V</kbd> drive on the streets · <kbd>T</kbd> time of day</li>
+        <li class="on-surface">Scroll out to go back to space</li>
+        <li><kbd>F</kbd> or <kbd>Esc</kbd> leave ship</li>
+        <li class="in-space"><kbd>Enter</kbd> go down to the planet nearby</li>
+        <li class="on-surface">Climb above <span id="hud-ceiling"></span> to return to space</li>
+      </ul>
+    </section>
+
+    <footer id="bar">
+      <nav id="planets" aria-label="Jump to a body"></nav>
+      <div id="controls">
+        <button id="pause" type="button">Pause</button>
+        <button id="fly" type="button">🚀 Fly ship</button>
+        <button id="drive" type="button">🌴 Drive in Miami</button>
+        <button id="meteor" type="button">☄ Launch meteor</button>
+        <button id="compare-open" type="button">Compare planets</button>
+        <button id="sats-open" type="button">🛰 Satellites</button>
+        <button id="tour" type="button">Start tour</button>
+        <button id="sound" type="button">Sound: off</button>
+        <label class="speed">
+          Speed
+          <input id="speed" type="range" min="0" max="100" value="55" />
+          <span id="speed-value"></span>
+        </label>
+        <label><input id="toggle-orbits" type="checkbox" checked /> Orbits</label>
+        <label><input id="toggle-labels" type="checkbox" checked /> Labels</label>
+        <span id="elapsed"></span>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
