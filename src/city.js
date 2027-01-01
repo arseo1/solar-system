@@ -47,7 +47,7 @@ const SPEC = {
 const TIMES = {
   Day: { zenith: '#3f7fd0', horizon: '#c4dbea', sun: 2.3, light: '#fff2dd', from: [0.5, 0.55, -0.65], ambient: 1, ground: '#ffffff', dark: 0 },
   Sunset: { zenith: '#4a4f9e', horizon: '#ff9d76', sun: 2, light: '#ffa468', from: [-0.75, 0.16, -0.5], ambient: 0.75, ground: '#d99a94', dark: 0.45 },
-  Night: { zenith: '#060a26', horizon: '#3a1d55', sun: 0.25, light: '#8fa4ff', from: [0.4, 0.7, 0.3], ambient: 0.22, ground: '#1d2138', dark: 1 },
+  Night: { zenith: '#03061a', horizon: '#1d1236', sun: 0.25, light: '#8fa4ff', from: [0.4, 0.7, 0.3], ambient: 0.22, ground: '#1d2138', dark: 1 },
 };
 export const TIME_NAMES = Object.keys(TIMES);
 
@@ -105,8 +105,8 @@ function buildingMaterial(look) {
         vec2 room = floor(cell);
         float lit = step(0.6, hash21(room + plot));
         vec3 lamp = mix(vec3(1.0, 0.66, 0.32), vec3(0.6, 0.8, 1.0), step(0.75, hash21(room + 3.0)));
-        vec3 rooms = mix(vec3(0.16, 0.11, 0.07), lamp * lit * pane * (1.0 - bar) * 0.95, sharp) * (1.0 - shop);
-        totalEmissiveRadiance += wall * uDark * (rooms + shop * (front * vec3(1.0, 0.75, 0.5) * 0.7 + sign * neon * 3.2));`
+        vec3 rooms = mix(vec3(0.16, 0.11, 0.07), lamp * lit * pane * (1.0 - bar) * 0.5, sharp) * (1.0 - shop);
+        totalEmissiveRadiance += wall * uDark * (rooms + shop * (front * vec3(1.0, 0.7, 0.42) * 0.22 + sign * neon * 1.1));`
       );
   };
   return material;
@@ -139,7 +139,7 @@ function roadMaterial(look) {
         float along = vStreet.y;
         float halfWide = vStreet.z;
         float near = 1.0 - smoothstep(0.02, 0.12, fwidth(along) + fwidth(across));
-        float grain = (hash21(floor(vAt * 60.0)) - 0.5) * near;
+        float grain = (hash21(floor(vAt * 170.0)) - 0.5) * (1.0 - smoothstep(0.002, 0.012, fwidth(along) + fwidth(across)));
         vec3 col;
         if (vType < 0.5) {
           vec2 slab = vAt / 0.16;
@@ -147,7 +147,7 @@ function roadMaterial(look) {
           float kerb = 1.0 - smoothstep(0.0, 0.02, abs(abs(across) - (halfWide - 0.25)));
           col = vec3(0.46, 0.44, 0.41) * (1.0 - joint * 0.18 + grain * 0.1) + kerb * 0.14;
         } else {
-          col = vec3(0.085, 0.087, 0.095) * (1.0 + grain * 0.45);
+          col = vec3(0.085, 0.087, 0.095) * (1.0 + grain * 0.35);
           col *= 1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.09, abs(abs(across) - halfWide * 0.5))); // worn by tyres
           float clear = step(halfWide + 0.55, vStreet.w) * (1.0 - step(2.5, vType));
           float dash = step(fract(along / 0.9), 0.4);

@@ -59,7 +59,7 @@ function carGeometry() {
     paint(new THREE.BoxGeometry(0.15, 0.016, 0.01).translate(0, 0.045, 0.233), '#15161a'),
     paint(new THREE.BoxGeometry(0.03, 0.012, 0.018).translate(-0.098, 0.095, -0.045), '#ffffff'),
     paint(new THREE.BoxGeometry(0.03, 0.012, 0.018).translate(0.098, 0.095, -0.045), '#ffffff'),
-    paint(new THREE.BoxGeometry(0.19, 0.002, 0.46).translate(0, 0.006, 0), '#050507'), // shade underneath
+    paint(new THREE.BoxGeometry(0.15, 0.002, 0.4).translate(0, 0.004, 0), '#050507'), // shade underneath
     ...wheel(-0.082, -0.14), ...wheel(0.082, -0.14), ...wheel(-0.082, 0.14), ...wheel(0.082, 0.14),
   ]);
 }
@@ -278,9 +278,9 @@ export class Street {
 
   setLights() {
     const dark = this.city.look.uDark.value;
-    this.glow.color.setScalar(0.7 + dark * 2.2);
-    this.bulb.color.set('#ffd9a0').multiplyScalar(0.5 + dark * 3);
-    this.beam.material.opacity = dark;
+    this.glow.color.setScalar(0.7 + dark * 0.9);
+    this.bulb.color.set('#ffd9a0').multiplyScalar(0.5 + dark * 1.3);
+    this.beam.material.opacity = dark * 0.3;
   }
 
   recolour() {
