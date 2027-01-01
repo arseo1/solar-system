@@ -6,7 +6,7 @@ import earcut from 'earcut';
 
 const METRES = 10;
 const ROOF_GRID = 256;
-const WATER_GRID = 64;
+const WATER_GRID = 256;
 const TERRAIN = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 
 const MASK_GRID = 1024; // about 2 metres per cell: 1 = building, 2 = road
@@ -257,9 +257,19 @@ function fill(rings, scale, grid, visit) {
   }
 }
 
+function isInside(ring, x, y) {
+  let inside = false;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const a = ring[i];
+    const b = ring[i + 1];
+    if (a.y > y !== b.y > y && x < a.x + ((y - a.y) / (b.y - a.y)) * (b.x - a.x)) inside = !inside;
+  }
+  return inside;
+}
+
 function buildBuildings(layer, size, heights, cells, onlyTall, pastel, mask) {
   const position = [];
-  const facade = []; // distance along the wall and height, used to draw windows
+  const facade = []; // distance along the wall, height above the ground, distance below the top
   const colour = [];
   const index = [];
   const roofs = new Float32Array(ROOF_GRID * ROOF_GRID).fill(-1e6);
@@ -294,6 +304,10 @@ function buildBuildings(layer, size, heights, cells, onlyTall, pastel, mask) {
       const base = low > 0 ? ground + low / METRES : ground - 1.5;
       const rgb = colourOf(hex, tall, Math.round(cx * 7 + cy * 13), pastel);
 
+      // A random number per building; towers get the highest, which means glass walls.
+      const luck = Math.abs(Math.sin(cx * 12.9898 + cy * 78.233) * 43758.5453) % 1;
+      const style = Math.round(tall > 55 && luck > 0.3 ? 236 + luck * 19 : 8 + luck * 205);
+
       const flat = [];
       const holes = [];
       const roofVertex = [];
@@ -306,8 +320,8 @@ function buildBuildings(layer, size, heights, cells, onlyTall, pastel, mask) {
           const pz = p.y * scale;
           if (i > 0) along += Math.hypot(px - ring[i - 1].x * scale, pz - ring[i - 1].y * scale);
           position.push(px, top, pz, px, base, pz);
-          facade.push(along, top - ground, along, base - ground);
-          colour.push(...rgb, 255, ...rgb.map((v) => v * 0.7), 255);
+          facade.push(along, top - ground, 0, along, base - ground, top - base);
+          colour.push(...rgb, style, ...rgb, style);
           if (i < ring.length - 1) {
             flat.push(px, pz);
             roofVertex.push(first + i * 2);
@@ -317,6 +331,30 @@ function buildBuildings(layer, size, heights, cells, onlyTall, pastel, mask) {
         });
       });
       for (const i of earcut(flat, holes)) index.push(roofVertex[i]);
+      // Machine rooms and air conditioners on larger roofs.
+      if (!onlyTall && squareMetres > 320 && tall > 6) {
+        const wide = Math.sqrt(squareMetres) / METRES;
+        for (let n = 0; n < (squareMetres > 1200 ? 2 : 1); n++) {
+          const turn = luck * 6.28 + n * 2.4;
+          const x = cx * scale + Math.cos(turn) * wide * 0.2;
+          const z = cy * scale + Math.sin(turn) * wide * 0.2;
+          if (!isInside(outer, x / scale, z / scale)) continue;
+          const w = Math.min(0.5, wide * (n ? 0.06 : 0.12));
+          const h = n ? 0.13 : 0.28;
+          const first = position.length / 3;
+          for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+            position.push(x + sx * w, top + h, z + sz * w, x + sx * w, top - 0.02, z + sz * w);
+            facade.push(0, -1, 1, 0, -1, 1);
+            for (let k = 0; k < 2; k++) colour.push(...rgb.map((v) => Math.round(v * 0.6 + 50)), 20);
+          }
+          for (let k = 0; k < 4; k++) {
+            const a = first + k * 2;
+            const b = first + ((k + 1) % 4) * 2;
+            index.push(a, b, a + 1, a + 1, b, b + 1);
+          }
+          index.push(first, first + 4, first + 2, first, first + 6, first + 4);
+        }
+      }
       fill(rings, ROOF_GRID / feature.extent, ROOF_GRID, (i) => (roofs[i] = Math.max(roofs[i], top)));
       if (low < 3) fill(rings, MASK_GRID / feature.extent, MASK_GRID, (i) => (mask[i] = 1));
     }
@@ -342,8 +380,11 @@ function waterMask(layer) {
   return mask;
 }
 
-// A few tiles at a time, in the order asked for, so the nearest appear first.
-const queue = [];
+// A few tiles at a time, in the order asked for, so the nearest appear first. The ground
+// of every tile comes before the slow work of buildings, except for the nearest few.
+const queue = []; // tiles waiting for their ground
+const later = []; // tiles waiting for their buildings
+let begun = 0;
 let running = 0;
 self.onmessage = ({ data }) => {
   if (data.tileUrl) {
@@ -355,16 +396,20 @@ self.onmessage = ({ data }) => {
 };
 
 function next() {
-  if (running >= 5 || !queue.length) return;
+  if (running >= 5 || !(queue.length || later.length)) return;
   running++;
-  build(queue.shift()).finally(() => {
+  const buildingsFirst = later.length && (!queue.length || begun < 2);
+  if (buildingsFirst) begun++;
+  const job = buildingsFirst ? later.shift() : queue.shift();
+  (buildingsFirst ? build(job) : ground(job)).finally(() => {
     running--;
     next();
   });
   next();
 }
 
-async function build({ id, z, x, y, size, cells, detail, pastel }) {
+async function ground(tile) {
+  const { id, z, x, y, cells, detail } = tile;
   let heights;
   try {
     heights = await loadHeights(z, x, y, cells);
@@ -374,7 +419,10 @@ async function build({ id, z, x, y, size, cells, detail, pastel }) {
   }
   // Send the ground at once; the buildings take longer.
   self.postMessage({ id, heights });
-  if (!detail) return;
+  if (detail) later.push({ ...tile, heights });
+}
+
+async function build({ id, z, x, y, size, cells, detail, pastel, heights }) {
   try {
     const address = (base) => base.replace('{z}', z).replace('{x}', x).replace('{y}', y);
     let res;

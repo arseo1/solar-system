@@ -2,6 +2,7 @@
 // OpenStreetMap buildings, streamed in around the ship. 1 unit = 10 metres.
 import * as THREE from 'three';
 import { World } from './surface.js';
+import { makeLook, lightAt, skyMaterial, buildingMaterial, roadMaterial, groundMaterial } from './look.js';
 
 const Z = 14; // detailed tiles, a couple of kilometres wide
 const FAR_Z = 11; // wide tiles for the distant landscape
@@ -10,7 +11,7 @@ const TILES = 2 ** Z;
 const METRES = 10;
 const CELLS = 64;
 const ROOF_GRID = 256;
-const WATER_GRID = 64;
+const WATER_GRID = 256;
 const MASK_GRID = 1024;
 const CLOSE_Z = 18; // the sharp picture around a player on the ground
 const CLOSE_TILES = 4;
@@ -42,165 +43,6 @@ export function nearestPlace(lat, lon) {
 const SPEC = {
   zenith: '#3f7fd0', horizon: '#c4dbea', fog: [500, 2500], sun: 2.3, ambient: 1,
 };
-
-// What changes between day, sunset and night. `ground` tints the satellite picture.
-const TIMES = {
-  Day: { zenith: '#3f7fd0', horizon: '#c4dbea', sun: 2.3, light: '#fff2dd', from: [0.5, 0.55, -0.65], ambient: 1, ground: '#ffffff', dark: 0 },
-  Sunset: { zenith: '#4a4f9e', horizon: '#ff9d76', sun: 2, light: '#ffa468', from: [-0.75, 0.16, -0.5], ambient: 0.75, ground: '#d99a94', dark: 0.45 },
-  Night: { zenith: '#03061a', horizon: '#1d1236', sun: 0.25, light: '#8fa4ff', from: [0.4, 0.7, 0.3], ambient: 0.22, ground: '#1d2138', dark: 1 },
-};
-export const TIME_NAMES = Object.keys(TIMES);
-
-const HASH = `
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}`;
-
-// Windows, shop fronts and neon signs on walls. The patterns fade out before they
-// become too small to see.
-function buildingMaterial(look) {
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.85, side: THREE.DoubleSide });
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, look);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 facade;\nvarying vec2 vFacade;\nvarying vec3 vAt;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFacade = facade;\nvAt = position;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-        varying vec2 vFacade;
-        varying vec3 vAt;
-        uniform float uDark;
-        uniform vec3 uSkyTint;
-        ${HASH}`)
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        vec3 faceNormal = normalize(cross(dFdx(vAt), dFdy(vAt)));
-        float wall = 1.0 - step(0.5, abs(faceNormal.y));
-        float above = vFacade.y;
-        vec2 cell = vFacade / vec2(0.42, 0.36);
-        vec2 blur = fwidth(cell);
-        float sharp = 1.0 - smoothstep(0.2, 0.7, max(blur.x, blur.y));
-        float pane = step(0.28, fract(cell.x)) * step(0.4, fract(cell.y));
-        float sill = step(0.3, fract(cell.y)) * (1.0 - step(0.4, fract(cell.y)));
-        float bar = step(0.62, fract(cell.x)) * (1.0 - step(0.66, fract(cell.x)));
-        vec3 glass = mix(diffuseColor.rgb * 0.3, uSkyTint * 0.55, 0.45 + 0.25 * hash21(floor(cell)));
-        vec3 face = diffuseColor.rgb * (1.06 + 0.16 * sill);
-        face = mix(face, glass, pane * (1.0 - bar));
-        // Some street fronts are shops with a coloured sign above the glass.
-        vec2 plot = floor(vAt.xz / 5.0);
-        float shop = step(0.5, hash21(plot + 7.0)) * step(0.0, above) * (1.0 - step(0.4, above)) * sharp;
-        float front = step(0.1, fract(vFacade.x / 0.34)) * step(0.05, above) * (1.0 - step(0.28, above));
-        float sign = step(0.31, above) * (1.0 - step(0.37, above));
-        vec3 neon = 0.5 + 0.5 * cos(6.2832 * (hash21(plot) * 0.45 + 0.62 + vec3(0.25, 0.7, 0.05)));
-        face = mix(face, mix(diffuseColor.rgb * 0.8, vec3(0.06, 0.08, 0.1), front), shop);
-        face = mix(face, neon * 0.7, shop * sign);
-        diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb * 0.8, face, sharp), wall);`
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        vec2 room = floor(cell);
-        float lit = step(0.6, hash21(room + plot));
-        vec3 lamp = mix(vec3(1.0, 0.66, 0.32), vec3(0.6, 0.8, 1.0), step(0.75, hash21(room + 3.0)));
-        vec3 rooms = mix(vec3(0.16, 0.11, 0.07), lamp * lit * pane * (1.0 - bar) * 0.5, sharp) * (1.0 - shop);
-        totalEmissiveRadiance += wall * uDark * (rooms + shop * (front * vec3(1.0, 0.7, 0.42) * 0.22 + sign * neon * 1.1));`
-      );
-  };
-  return material;
-}
-
-// Asphalt, lane markings, crossings and pavements, with pools of lamp light at night.
-function roadMaterial(look) {
-  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6 });
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, look);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 street;\nattribute float type;\nvarying vec4 vStreet;\nvarying float vType;\nvarying vec2 vAt;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStreet = street;\nvType = type;\nvAt = position.xz;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-        varying vec4 vStreet;
-        varying float vType;
-        varying vec2 vAt;
-        uniform float uDark;
-        uniform vec3 uGroundTint;
-        ${HASH}
-        float band(float x, float at, float halfWidth) {
-          float soft = fwidth(x);
-          return (1.0 - smoothstep(halfWidth, halfWidth + soft, abs(x - at))) * min(1.0, halfWidth * 2.0 / max(soft, 1e-4));
-        }`)
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        float across = vStreet.x;
-        float along = vStreet.y;
-        float halfWide = vStreet.z;
-        float near = 1.0 - smoothstep(0.02, 0.12, fwidth(along) + fwidth(across));
-        float grain = (hash21(floor(vAt * 170.0)) - 0.5) * (1.0 - smoothstep(0.002, 0.012, fwidth(along) + fwidth(across)));
-        vec3 col;
-        if (vType < 0.5) {
-          vec2 slab = vAt / 0.16;
-          float joint = max(band(fract(slab.x), 0.0, 0.03), band(fract(slab.y), 0.0, 0.03)) * near;
-          float kerb = 1.0 - smoothstep(0.0, 0.02, abs(abs(across) - (halfWide - 0.25)));
-          col = vec3(0.46, 0.44, 0.41) * (1.0 - joint * 0.18 + grain * 0.1) + kerb * 0.14;
-        } else {
-          col = vec3(0.085, 0.087, 0.095) * (1.0 + grain * 0.35);
-          col *= 1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.09, abs(abs(across) - halfWide * 0.5))); // worn by tyres
-          float clear = step(halfWide + 0.55, vStreet.w) * (1.0 - step(2.5, vType));
-          float dash = step(fract(along / 0.9), 0.4);
-          vec3 paint = vec3(0.62);
-          vec3 yellow = vec3(0.68, 0.42, 0.05);
-          col = mix(col, paint, band(abs(across), halfWide - 0.05, 0.007) * clear);
-          if (vType < 1.5) col = mix(col, yellow, band(abs(across), 0.014, 0.006) * clear);
-          else col = mix(col, paint, band(across, 0.0, 0.007) * dash * clear);
-          if (vType < 1.5 && halfWide > 0.5) col = mix(col, paint, band(abs(across), halfWide * 0.5, 0.006) * dash * clear);
-          float crossing = step(halfWide + 0.2, vStreet.w) * step(vStreet.w, halfWide + 0.45) * (1.0 - step(2.5, vType)) * step(0.4, halfWide);
-          col = mix(col, paint, crossing * step(0.5, fract(across / 0.1)) * 0.85 * near);
-        }
-        // Lamps stand every 3.5 units, on alternate sides.
-        float post = floor(along / 3.5 + 0.5);
-        float side = mod(post, 2.0) < 0.5 ? 1.0 : -1.0;
-        vec2 toLamp = vec2(along - post * 3.5, across - side * (halfWide - 0.1));
-        float pool = vType > 2.5 ? 0.12 : exp(-dot(toLamp, toLamp) * 1.3);
-        diffuseColor.rgb = col * (uGroundTint + uDark * vec3(1.5, 0.95, 0.5) * pool);`
-      );
-  };
-  return material;
-}
-
-// The satellite picture, with a much sharper one laid over it around the player.
-function groundMaterial(look, texture) {
-  const material = new THREE.MeshBasicMaterial({ color: texture ? 0xe6e6e6 : 0x67755f, map: texture ?? null });
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, look);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vGround;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGround = (modelMatrix * vec4(position, 1.0)).xz;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-        varying vec2 vGround;
-        uniform sampler2D uClose;
-        uniform vec3 uCloseBox;
-        uniform vec3 uGroundTint;
-        ${HASH}`)
-      .replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
-        vec2 inBox = (vGround - uCloseBox.xy) / max(uCloseBox.z, 1e-3);
-        vec2 rim = min(inBox, 1.0 - inBox);
-        float inside = uCloseBox.z > 0.0 ? smoothstep(0.0, 0.06, min(rim.x, rim.y)) : 0.0;
-        vec3 closeUp = texture2D(uClose, vec2(inBox.x, 1.0 - inBox.y)).rgb * 0.9;
-        diffuseColor.rgb = mix(diffuseColor.rgb, closeUp, inside);
-        float fine = 1.0 - smoothstep(0.01, 0.05, fwidth(vGround.x) + fwidth(vGround.y));
-        diffuseColor.rgb *= 1.0 + (hash21(floor(vGround * 45.0)) - 0.5) * 0.22 * fine * inside;
-        diffuseColor.rgb *= uGroundTint;`
-      );
-  };
-  return material;
-}
 
 // The address of the street data changes about once a week. Remembering it saves
 // a slow request every time a place is opened.
@@ -239,14 +81,16 @@ export class CityWorld extends World {
     // Places picked on the map borrow the driving side of the nearest known city.
     this.style = place.style ?? nearestPlace(place.lat, place.lon).style ?? {};
     this.style = { ...this.style, pastel: Boolean(place.style?.pastel) };
-    this.look = {
-      uDark: { value: 0 }, uSkyTint: { value: new THREE.Color() }, uGroundTint: { value: new THREE.Color(1, 1, 1) },
-      uClose: { value: null }, uCloseBox: { value: new THREE.Vector3() },
-    };
+    this.look = makeLook();
+    this.dome.material.dispose();
+    this.dome.material = skyMaterial(this.look);
+    this.scene.add(this.sun.target);
+    this.dry = new THREE.DataTexture(new Uint8Array(1), 1, 1, THREE.RedFormat);
+    this.dry.needsUpdate = true;
     this.buildingMaterial = buildingMaterial(this.look);
     this.roadMaterial = roadMaterial(this.look);
     this.streetLevel = false;
-    this.setTime('Day');
+    this.setHour(10);
     this.maxAnisotropy = 8;
 
     // Two helpers share the work, so buildings appear sooner.
@@ -270,20 +114,45 @@ export class CityWorld extends World {
     this.stream(this.startAt);
   }
 
-  setTime(name) {
-    const t = TIMES[name];
-    this.time = name;
-    this.sunDir.set(...t.from).normalize();
-    this.sun.position.copy(this.sunDir);
-    this.sun.color.set(t.light);
-    this.sun.intensity = t.sun;
-    this.hemi.intensity = t.ambient;
-    this.dome.material.uniforms.uZenith.value.set(t.zenith);
-    this.dome.material.uniforms.uHorizon.value.set(t.horizon);
-    this.scene.fog.color.set(t.horizon);
-    this.look.uDark.value = t.dark;
-    this.look.uSkyTint.value.set(t.horizon);
-    this.look.uGroundTint.value.set(t.ground);
+  // Sun, sky and lamps for an hour of the day, 0 to 24.
+  setHour(hour, cloud = 0.35) {
+    const l = lightAt(hour);
+    const { look } = this;
+    const turn = ((hour - 6) / 12) * Math.PI;
+    // It rises in the east (+x) and crosses the side of the sky facing the equator.
+    look.uSun.value.set(Math.cos(turn), Math.sin(turn) * 1.05, this.place.lat < 0 ? -0.45 : 0.45).normalize();
+    this.sunDir.copy(look.uSun.value.y > 0.03 ? look.uSun.value : look.uMoon.value);
+    this.sunDir.y = Math.max(this.sunDir.y, 0.16); // keeps shadows from stretching for ever
+    this.sunDir.normalize();
+    this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDir, 120);
+    const clear = 1 - Math.max(0, cloud - 0.45) * 1.3; // heavy cloud hides the Sun
+    const grey = (colour) => {
+      const v = (colour.r + colour.g + colour.b) / 3;
+      return colour.lerp(new THREE.Color(v * 0.8, v * 0.84, v * 0.9), 1 - clear);
+    };
+    this.sun.color.copy(l.light);
+    this.sun.intensity = l.sun * clear;
+    this.hemi.intensity = l.ambient;
+    this.hemi.color.copy(l.horizon).lerp(new THREE.Color(1, 1, 1), 0.4);
+    look.uZenith.value.copy(grey(l.zenith));
+    look.uSkyTint.value.copy(grey(l.horizon));
+    this.scene.fog.color.copy(look.uSkyTint.value);
+    look.uSunTint.value.copy(l.light).multiplyScalar(clear);
+    look.uGroundTint.value.copy(l.ground).multiplyScalar(0.72 + 0.28 * clear);
+    look.uShade.value.copy(l.shade).lerp(new THREE.Color(1, 1, 1), 1 - clear);
+    look.uDark.value = l.dark;
+    look.uCloud.value = cloud;
+  }
+
+  // Photographs the sky so that windows and cars can reflect it.
+  reflectSky(renderer) {
+    this.mirrors ??= new THREE.PMREMGenerator(renderer);
+    this.mirrorScene ??= new THREE.Scene().add(new THREE.Mesh(this.dome.geometry, this.dome.material));
+    const old = this.reflection;
+    this.reflection = this.mirrors.fromScene(this.mirrorScene, 0.01, 1, 5000);
+    this.buildingMaterial.envMap = this.reflection.texture;
+    if (!old) this.buildingMaterial.needsUpdate = true;
+    old?.dispose();
   }
 
   // Streets are drawn only for a player on the ground; from the air the satellite picture shows them.
@@ -430,12 +299,19 @@ export class CityWorld extends World {
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(index);
     // Satellite pictures already contain light and shadow, so no lighting is added.
-    t.ground = new THREE.Mesh(geo, groundMaterial(this.look, t.texture));
+    t.ground = new THREE.Mesh(geo, groundMaterial(this.look, t.texture, (t.sea ??= { value: this.dry })));
+    t.ground.receiveShadow = true;
     t.group.add(t.ground);
   }
 
   addBuildings(t, { buildings: b, water }) {
     t.water = water;
+    if (water.some((v) => v)) {
+      const sea = new THREE.DataTexture(water.map((v) => v * 255), WATER_GRID, WATER_GRID, THREE.RedFormat);
+      sea.minFilter = sea.magFilter = THREE.LinearFilter;
+      sea.needsUpdate = true;
+      (t.sea ??= { value: this.dry }).value = sea;
+    }
     t.roofs = b.roofs;
     if (t.buildings) {
       t.buildings.geometry.dispose();
@@ -445,10 +321,11 @@ export class CityWorld extends World {
     if (!b.index.length) return;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(b.position, 3));
-    geo.setAttribute('facade', new THREE.BufferAttribute(b.facade, 2));
+    geo.setAttribute('facade', new THREE.BufferAttribute(b.facade, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(b.colour, 4, true));
     geo.setIndex(new THREE.BufferAttribute(b.index, 1));
     t.buildings = new THREE.Mesh(geo, this.buildingMaterial);
+    t.buildings.castShadow = t.buildings.receiveShadow = true;
     t.group.add(t.buildings);
   }
 
@@ -461,6 +338,7 @@ export class CityWorld extends World {
     geo.setIndex(new THREE.BufferAttribute(r.index, 1));
     t.roadMesh = new THREE.Mesh(geo, this.roadMaterial);
     t.roadMesh.visible = this.streetLevel;
+    t.roadMesh.receiveShadow = true;
     t.group.add(t.roadMesh);
 
     // Centre lines in world positions, and which streets meet at each point.
@@ -616,6 +494,7 @@ export class CityWorld extends World {
     t.ground?.material.dispose();
     t.buildings?.geometry.dispose();
     t.roadMesh?.geometry.dispose();
+    if (t.sea && t.sea.value !== this.dry) t.sea.value.dispose();
     t.texture?.dispose();
   }
 
@@ -627,6 +506,10 @@ export class CityWorld extends World {
     this.tiles.clear();
     this.buildingMaterial.dispose();
     this.roadMaterial.dispose();
+    this.dome.material.dispose();
+    this.dry.dispose();
+    this.reflection?.dispose();
+    this.mirrors?.dispose();
     this.look.uClose.value?.dispose();
   }
 
@@ -705,6 +588,7 @@ export class CityWorld extends World {
   }
 
   update(time, position, camera) {
+    this.look.uTime.value = time;
     this.stream(position);
     this.sky.position.copy(camera.position);
   }

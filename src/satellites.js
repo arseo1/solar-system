@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { twoline2satrec, propagate, gstime, eciToGeodetic, degreesLat, degreesLong } from 'satellite.js';
+import { classify, FEATURED, KINDS } from './satellite-info.js';
 
 const GROUPS = ['stations', 'science', 'gps-ops', 'geo'];
 // CelesTrak updates its data every two hours and asks people not to download it more often.
@@ -9,25 +10,19 @@ const KEEP_FOR = 6 * 3600e3;
 const CACHE = 'solar-system-satellites-2';
 export const TIME_SPEED = 60;
 
-export const FAMOUS = {
-  25544: { name: 'ISS', about: 'The International Space Station, a home and laboratory for astronauts.' },
-  20580: { name: 'Hubble', about: 'The Hubble Space Telescope, photographing the universe since 1990.' },
-  48274: { name: 'Tiangong', about: 'China’s space station.' },
-};
-
-// Colour by height: low orbits, navigation satellites, and the ring fixed above the equator.
-function colourFor(orbitsPerDay) {
-  if (orbitsPerDay > 8) return '#7fe0ff';
-  return orbitsPerDay > 1.5 ? '#ffd34d' : '#ff9a5c';
-}
-
 function parse(text) {
   const lines = text.split(/\r?\n/);
   const out = [];
   for (let i = 0; i + 2 < lines.length; i += 3) {
     if (!lines[i + 1].startsWith('1 ') || !lines[i + 2].startsWith('2 ')) break;
     const rec = twoline2satrec(lines[i + 1], lines[i + 2]);
-    if (!rec.error) out.push({ id: Number(lines[i + 1].slice(2, 7)), rec, colour: colourFor(Number(lines[i + 2].slice(52, 63))) });
+    const id = Number(lines[i + 1].slice(2, 7));
+    const name = lines[i].trim();
+    // Aditya-L1 left Earth orbit for a point far beyond the Moon, so its old orbit is wrong.
+    if (rec.error || name === 'ADITYA-L1') continue;
+    const yy = parseInt(lines[i + 1].slice(9, 11), 10); // launch year, two digits
+    const year = Number.isNaN(yy) ? 0 : yy + (yy < 57 ? 2000 : 1900);
+    out.push({ id, rec, name, year, label: FEATURED[id] ?? FEATURED[name], colour: KINDS[classify(name).kind].colour });
   }
   return out;
 }
@@ -67,7 +62,7 @@ async function refresh(cache) {
 }
 
 let loading = null;
-// Resolves to a list of { id, rec, colour }, without repeats. Newer data wins over
+// Resolves to a list of { id, rec, name, year, label, colour }, without repeats. Newer data wins over
 // the copy that comes with the game.
 export function loadSatellites() {
   loading ??= (async () => {
@@ -96,7 +91,7 @@ export function locate(rec, date = new Date()) {
   return { lat: degreesLat(g.latitude), lon: degreesLong(g.longitude), height: g.height, speed: Math.hypot(x, y, z) };
 }
 
-function stationModel() {
+function stationModel(size) {
   const g = new THREE.Group();
   const metal = new THREE.MeshStandardMaterial({ color: 0xe8ecf2, emissive: 0x3a4150, roughness: 0.5 });
   const panel = new THREE.MeshStandardMaterial({ color: 0x3f6fd8, emissive: 0x15306e, roughness: 0.3, side: THREE.DoubleSide });
@@ -108,13 +103,27 @@ function stationModel() {
   add(new THREE.CylinderGeometry(0.16, 0.16, 1, 8).rotateX(Math.PI / 2), metal, 0);
   add(new THREE.BoxGeometry(2.4, 0.06, 0.06), metal, 0);
   for (const x of [-1.15, -0.7, 0.7, 1.15]) add(new THREE.BoxGeometry(0.34, 0.02, 1.2), panel, x);
-  g.scale.setScalar(0.08);
+  g.scale.setScalar(size);
   return g;
+}
+
+const PATH = 160; // points along a drawn orbit
+
+function ringTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(32, 32, 26, 0, Math.PI * 2);
+  ctx.stroke();
+  return new THREE.CanvasTexture(canvas);
 }
 
 export class Satellites {
   // `earth` is the tilted group that holds Earth's globe (radius 1).
-  // onSelect(text) receives a description when a famous satellite is clicked.
+  // onSelect(satellite) runs when one is clicked.
   constructor(earth, dotTexture, onSelect) {
     this.group = new THREE.Group();
     this.group.visible = false;
@@ -127,6 +136,9 @@ export class Satellites {
     this.next = 0;
     this.v = new THREE.Vector3();
     this.started = false;
+    this.chosen = -1;
+    this.eye = new THREE.Vector3();
+    this.way = new THREE.Vector3();
   }
 
   get count() {
@@ -150,49 +162,107 @@ export class Satellites {
     geo.setAttribute('color', new THREE.BufferAttribute(colour, 3));
     this.points = new THREE.Points(
       geo,
-      new THREE.PointsMaterial({ map: this.dot, size: 0.06, vertexColors: true, transparent: true, depthWrite: false })
+      new THREE.PointsMaterial({ map: this.dot, size: 0.05, vertexColors: true, transparent: true, depthWrite: false })
     );
     this.points.frustumCulled = false;
     this.group.add(this.points);
     this.list.forEach((s, i) => {
       this.place(i);
-      if (FAMOUS[s.id]) this.addFamous(s, i);
+      if (s.label) this.addFamous(s, i);
     });
+    const el = document.createElement('div');
+    el.className = 'label satellite selected';
+    this.tag = new CSS2DObject(el);
+    this.tag.center.set(0.5, 1.9);
+    this.tag.visible = false;
+    this.path = new THREE.LineLoop(
+      new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(PATH * 3), 3)),
+      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 })
+    );
+    this.path.frustumCulled = false;
+    this.path.visible = false;
+    this.ring = new THREE.Sprite(new THREE.SpriteMaterial({ map: ringTexture(), transparent: true, depthWrite: false, color: new THREE.Color(1.5, 1.5, 1.5) }));
+    this.ring.scale.setScalar(0.11);
+    this.ring.visible = false;
+    this.group.add(this.tag, this.path, this.ring);
+    if (this.wanted) this.select(this.wanted);
   }
 
   addFamous(sat, index) {
-    const info = FAMOUS[sat.id];
-    const model = stationModel();
+    const model = stationModel(classify(sat.name).kind === 'station' ? 0.08 : 0.035);
     const el = document.createElement('div');
     el.className = 'label satellite';
-    el.textContent = info.name;
-    el.addEventListener('click', () => {
-      const at = locate(sat.rec);
-      if (!at) return;
-      this.onSelect(
-        `${info.about} Right now it is ${Math.round(at.height)} km up, moving at ${at.speed.toFixed(1)} km/s ` +
-          `(${Math.round(at.speed * 3600).toLocaleString('en')} km/h).`
-      );
-    });
+    el.textContent = sat.label;
+    el.addEventListener('click', () => this.onSelect(sat));
     const label = new CSS2DObject(el);
     label.center.set(0.5, 1.7);
     model.add(label);
     this.group.add(model);
-    this.famous.push({ model, index });
+    this.famous.push({ model, index, label });
+  }
+
+  // Shows one satellite's name and whole orbit; null hides them.
+  select(sat) {
+    this.wanted = sat;
+    if (!this.points) return;
+    this.chosen = sat ? this.list.findIndex((s) => s.id === sat.id) : -1;
+    const on = this.chosen >= 0;
+    this.tag.visible = this.path.visible = this.ring.visible = on;
+    if (!on) return;
+    this.tag.element.textContent = sat.label ?? sat.name;
+    const lap = (2 * Math.PI) / sat.rec.no; // minutes
+    const line = this.path.geometry.attributes.position;
+    for (let k = 0; k < PATH; k++) {
+      const at = propagate(sat.rec, new Date(this.clock + (k / PATH) * lap * 60000))?.position;
+      if (at) this.toScene(at, this.v).toArray(line.array, k * 3);
+    }
+    line.needsUpdate = true;
+  }
+
+  // True if Earth is not in the way of a point (given in this group's space).
+  inView(point, camera) {
+    const from = this.group.worldToLocal(this.eye.copy(camera.position));
+    const way = this.way.copy(point).sub(from);
+    const length = way.length();
+    way.divideScalar(length);
+    const along = -from.dot(way);
+    return along < 0 || along > length || from.addScaledVector(way, along).length() > 0.99;
+  }
+
+  // The satellite under a screen position, or null.
+  pick(camera, x, y) {
+    if (!this.points || !this.group.visible) return null;
+    const position = this.points.geometry.attributes.position;
+    let best = 12; // pixels
+    let found = null;
+    this.list.forEach((s, i) => {
+      const p = this.group.localToWorld(this.v.fromBufferAttribute(position, i)).project(camera);
+      if (p.z > 1) return;
+      const d = Math.hypot(((p.x + 1) / 2) * window.innerWidth - x, ((1 - p.y) / 2) * window.innerHeight - y);
+      if (d < best && this.inView(this.v.fromBufferAttribute(position, i), camera)) {
+        best = d;
+        found = s;
+      }
+    });
+    return found;
   }
 
   place(i) {
     const state = propagate(this.list[i].rec, new Date(this.clock));
     if (!state?.position) return;
-    const { x, y, z } = state.position; // km, with z towards the north pole
+    this.toScene(state.position, this.v).toArray(this.points.geometry.attributes.position.array, i * 3);
+  }
+
+  // `position` is in km, with z towards the north pole.
+  toScene({ x, y, z }, target) {
     const km = Math.hypot(x, y, z);
     // High orbits are drawn closer in than true scale, inside the Moon's drawn orbit.
     const r = 1.06 + 0.8 * (1 - Math.exp(-Math.max(0, km - 6371) / 14000));
-    this.points.geometry.attributes.position.setXYZ(i, (x / km) * r, (z / km) * r, (-y / km) * r);
+    return target.set((x / km) * r, (z / km) * r, (-y / km) * r);
   }
 
   // `near` is true while the camera is close enough to Earth to see them.
-  update(dt, near) {
+  update(dt, near, camera) {
     this.group.visible = near;
     if (!near) return;
     if (!this.started) this.load();
@@ -206,6 +276,13 @@ export class Satellites {
       this.place(f.index);
       f.model.position.fromBufferAttribute(position, f.index);
       f.model.lookAt(this.group.getWorldPosition(this.v));
+      f.label.visible = f.index !== this.chosen && this.inView(f.model.position, camera);
+    }
+    if (this.chosen >= 0) {
+      this.place(this.chosen);
+      this.tag.position.fromBufferAttribute(position, this.chosen);
+      this.ring.position.copy(this.tag.position);
+      this.tag.visible = this.inView(this.tag.position, camera);
     }
     position.needsUpdate = true;
   }

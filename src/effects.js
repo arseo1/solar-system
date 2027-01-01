@@ -123,31 +123,6 @@ export function asteroidBelt(inner, outer, count = 2600) {
 }
 
 // A dense band of faint stars crossing the sky.
-export function milkyWay(count = 16000) {
-  const positions = new Float32Array(count * 3);
-  const colors = new Float32Array(count * 3);
-  const c = new THREE.Color();
-  for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const spread = (Math.random() + Math.random() + Math.random() - 1.5) * 0.36;
-    const r = 1700;
-    positions[i * 3] = Math.cos(a) * r;
-    positions[i * 3 + 1] = spread * r;
-    positions[i * 3 + 2] = Math.sin(a) * r;
-    c.setHSL(0.58 + Math.random() * 0.22, 0.6, 0.18 + Math.random() * 0.3);
-    c.toArray(colors, i * 3);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const points = new THREE.Points(
-    geo,
-    new THREE.PointsMaterial({ size: 1.3, sizeAttenuation: false, vertexColors: true })
-  );
-  points.rotation.set(0.9, 0, 0.5);
-  return points;
-}
-
 // Comet on a stretched elliptical orbit; its tail always points away from the Sun.
 export class Comet {
   constructor() {
@@ -464,6 +439,9 @@ export class Sound {
     this.city = level(); // distant traffic
     hiss(filtered('lowpass', 190, this.city));
 
+    this.rainGain = level();
+    hiss(filtered('highpass', 1500, this.rainGain, 0.4));
+
     this.music = level();
     this.echo = ctx.createDelay(1);
     this.echo.delayTime.value = BEAT * 3;
@@ -655,6 +633,10 @@ export class Sound {
     for (const [osc, ratio] of this.motorOscs) osc.frequency.setTargetAtTime((38 + revs * 120) * ratio, now, 0.06);
     this.motorTone.frequency.setTargetAtTime(220 + revs * (gas ? 1100 : 500), now, 0.08);
     this.motorGain.gain.setTargetAtTime(this.place === 'car' ? (gas ? 0.2 : 0.11) : 0, now, 0.08);
+  }
+
+  rain(level) {
+    if (this.ctx) this.rainGain.gain.setTargetAtTime(level * 0.16, this.ctx.currentTime, 0.4);
   }
 
   skid(level) {

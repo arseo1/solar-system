@@ -7,6 +7,8 @@ const CARS = 26;
 const PEOPLE = 40;
 const TREES = 420;
 const LAMPS = 260;
+const PARKED = 70;
+const SHADOW_REACH = 34;
 const SIGHT = 62; // traffic and people live within this distance
 const PLANT_REACH = 75;
 const TOP_SPEED = 6.4; // 230 km/h
@@ -34,39 +36,82 @@ function paint(geometry, colour, extra = {}) {
   return g;
 }
 
-// A side outline [length, height], given a width.
-function slab(points, width, bevel = 0.008) {
-  const shape = new THREE.Shape(points.map(([z, y]) => new THREE.Vector2(z, y)));
-  return new THREE.ExtrudeGeometry(shape, { depth: width - bevel * 2, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 1 })
-    .translate(0, 0, -width / 2 + bevel)
-    .rotateY(-Math.PI / 2);
-}
+// Cross-sections from nose to tail: [z, half width, floor, waist, roof, half width of roof].
+// Where the roof is no higher than the waist there is no cabin.
+const SECTIONS = [
+  [-0.228, 0.066, 0.04, 0.056, 0.058, 0.05], [-0.22, 0.079, 0.03, 0.064, 0.068, 0.06], [-0.19, 0.087, 0.026, 0.071, 0.077, 0.066],
+  [-0.14, 0.09, 0.025, 0.077, 0.084, 0.068], [-0.085, 0.09, 0.024, 0.081, 0.089, 0.068], [-0.06, 0.09, 0.024, 0.083, 0.098, 0.067],
+  [-0.01, 0.09, 0.024, 0.085, 0.127, 0.061], [0.02, 0.09, 0.024, 0.086, 0.133, 0.06], [0.07, 0.09, 0.024, 0.087, 0.133, 0.06],
+  [0.105, 0.09, 0.024, 0.088, 0.126, 0.06], [0.16, 0.09, 0.025, 0.089, 0.096, 0.065], [0.2, 0.088, 0.028, 0.088, 0.093, 0.066],
+  [0.222, 0.082, 0.033, 0.083, 0.088, 0.063], [0.229, 0.073, 0.044, 0.076, 0.079, 0.056],
+];
 
-// White parts take the paint colour of each car. Drawn with its nose at -Z after the turn.
+// White parts take the paint colour of each car.
 function carGeometry() {
-  const wheel = (x, z) => [
-    paint(new THREE.CylinderGeometry(0.034, 0.034, 0.024, 14).rotateZ(Math.PI / 2).translate(x, 0.034, z), '#0c0c0e'),
-    paint(new THREE.CylinderGeometry(0.019, 0.019, 0.027, 8).rotateZ(Math.PI / 2).translate(x, 0.034, z), '#8d9097'),
-  ];
-  const body = slab([[-0.225, 0.036], [-0.228, 0.066], [-0.2, 0.082], [-0.07, 0.092], [0.13, 0.094], [0.222, 0.088], [0.226, 0.04], [0.19, 0.026], [-0.19, 0.026]], 0.176);
-  const glass = slab([[-0.085, 0.088], [-0.018, 0.129], [0.082, 0.13], [0.152, 0.09]], 0.146, 0.006);
-  const roof = slab([[-0.02, 0.127], [-0.012, 0.135], [0.076, 0.136], [0.088, 0.128]], 0.136, 0.004);
+  const ring = ([z, w, floor, waist, roof, rw]) => {
+    const cabin = roof - waist > 0.012;
+    const half = [
+      [0, floor], [w * 0.86, floor], [w * 0.985, floor + 0.012], [w, waist * 0.68], [w * 0.97, waist],
+      [cabin ? Math.max(rw + 0.012, w * 0.86) : w * 0.88, waist + 0.005], [rw, roof - 0.005], [rw * 0.8, roof], [0, roof + 0.002],
+    ];
+    return [...half, ...half.slice(1, -1).reverse().map(([x, y]) => [-x, y])].map(([x, y]) => [x, y, z]);
+  };
+  const rings = SECTIONS.map(ring);
+  const n = rings[0].length;
+  const index = [];
+  const shades = [];
+  const white = [1, 1, 1];
+  const glass = [0.008, 0.011, 0.015];
+  const trim = [0.02, 0.02, 0.023];
+  for (let s = 0; s + 1 < rings.length; s++) {
+    const [a, b] = [SECTIONS[s], SECTIONS[s + 1]];
+    const cabin = Math.min(a[4] - a[3], b[4] - b[3]) > 0.014;
+    const steep = Math.abs(b[4] - a[4]) / (b[0] - a[0]) > 0.3 && Math.max(a[4] - a[3], b[4] - b[3]) > 0.014;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const k = Math.min(i, n - 1 - i); // the same number on both sides
+      index.push(s * n + i, s * n + j, (s + 1) * n + i, s * n + j, (s + 1) * n + j, (s + 1) * n + i);
+      const shade = (k === 5 && cabin) || (k >= 6 && steep) ? glass : k <= 1 ? trim : white;
+      shades.push(shade, shade);
+    }
+  }
+  for (const [s, flip] of [[0, false], [rings.length - 1, true]]) {
+    for (let i = 1; i + 1 < n; i++) {
+      index.push(s * n, s * n + (flip ? i : i + 1), s * n + (flip ? i + 1 : i));
+      shades.push(white);
+    }
+  }
+  const smooth = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(rings.flat(2), 3));
+  smooth.setIndex(index);
+  smooth.computeVertexNormals();
+  const body = smooth.toNonIndexed();
+  body.setAttribute('color', new THREE.Float32BufferAttribute(shades.flatMap((c) => [...c, ...c, ...c]), 3));
+
+  const wheel = (x, z) => {
+    const out = Math.sign(x);
+    return [
+      paint(new THREE.CylinderGeometry(0.041, 0.041, 0.004, 18).rotateZ(Math.PI / 2).translate(x + out * 0.0055, 0.036, z), '#050506'),
+      paint(new THREE.CylinderGeometry(0.034, 0.034, 0.026, 18).rotateZ(Math.PI / 2).translate(x, 0.034, z), '#101012'),
+      paint(new THREE.CylinderGeometry(0.022, 0.022, 0.0285, 5).rotateZ(Math.PI / 2).translate(x, 0.034, z), '#a4a8b0'),
+    ];
+  };
+  const block = (w, h, l, x, y, z, colour) => paint(new THREE.BoxGeometry(w, h, l).translate(x, y, z), colour);
   return mergeGeometries([
-    paint(body, '#ffffff'),
-    paint(glass, '#0b1118'),
-    paint(roof, '#ffffff'),
-    paint(new THREE.BoxGeometry(0.15, 0.016, 0.01).translate(0, 0.045, -0.235), '#15161a'),
-    paint(new THREE.BoxGeometry(0.15, 0.016, 0.01).translate(0, 0.045, 0.233), '#15161a'),
-    paint(new THREE.BoxGeometry(0.03, 0.012, 0.018).translate(-0.098, 0.095, -0.045), '#ffffff'),
-    paint(new THREE.BoxGeometry(0.03, 0.012, 0.018).translate(0.098, 0.095, -0.045), '#ffffff'),
-    paint(new THREE.BoxGeometry(0.15, 0.002, 0.4).translate(0, 0.004, 0), '#050507'), // shade underneath
-    ...wheel(-0.082, -0.14), ...wheel(0.082, -0.14), ...wheel(-0.082, 0.14), ...wheel(0.082, 0.14),
+    body,
+    block(0.12, 0.014, 0.006, 0, 0.045, -0.226, '#08080a'),
+    block(0.05, 0.013, 0.003, 0, 0.052, 0.2295, '#d8d8d2'), // number plate
+    block(0.14, 0.01, 0.008, 0, 0.033, 0.222, '#0b0b0d'),
+    block(0.024, 0.013, 0.014, -0.099, 0.094, -0.045, '#ffffff'),
+    block(0.024, 0.013, 0.014, 0.099, 0.094, -0.045, '#ffffff'),
+    block(0.0012, 0.04, 0.0015, 0.0905, 0.062, 0.045, '#151517'), // door lines
+    block(0.0012, 0.04, 0.0015, -0.0905, 0.062, 0.045, '#151517'),
+    ...wheel(-0.08, -0.14), ...wheel(0.08, -0.14), ...wheel(-0.08, 0.14), ...wheel(0.08, 0.14),
   ]);
 }
 
 function lightGeometry() {
-  const lamp = (x, z, colour) => paint(new THREE.BoxGeometry(0.04, 0.013, 0.008).translate(x, 0.066, z), colour);
-  return mergeGeometries([lamp(-0.06, -0.233, '#fff4d6'), lamp(0.06, -0.233, '#fff4d6'), lamp(-0.06, 0.233, '#ff1a24'), lamp(0.06, 0.233, '#ff1a24')]);
+  const lamp = (x, z, colour) => paint(new THREE.BoxGeometry(0.036, 0.011, 0.008).translate(x, z < 0 ? 0.059 : 0.07, z), colour);
+  return mergeGeometries([lamp(-0.05, -0.225, '#fff4d6'), lamp(0.05, -0.225, '#fff4d6'), lamp(-0.052, 0.227, '#ff1a24'), lamp(0.052, 0.227, '#ff1a24')]);
 }
 
 // `limb` says how a part swings; `cloth` is 1 for the shirt, 0.5 for skin, 0 for the rest.
@@ -159,6 +204,19 @@ function lampGeometry() {
   ]);
 }
 
+function blobTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 6, 32, 32, 32);
+  g.addColorStop(0, 'rgba(0,0,0,0.9)');
+  g.addColorStop(0.55, 'rgba(0,0,0,0.55)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(canvas);
+}
+
 function beamTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 128;
@@ -207,13 +265,19 @@ export class Street {
       return mesh;
     };
     const plain = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true });
-    const shiny = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.15, flatShading: true });
+    const shiny = (this.shiny = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, metalness: 0.25, envMapIntensity: 1.1 }));
     this.glow = new THREE.MeshBasicMaterial({ vertexColors: true });
     this.bulb = new THREE.MeshBasicMaterial();
 
     // Car 0 is the player's; person 0 is the player.
     this.carMesh = instanced(carGeometry(), shiny, CARS + 1);
     this.lightMesh = instanced(lightGeometry(), this.glow, CARS + 1);
+    this.parkedMesh = instanced(this.carMesh.geometry, shiny, PARKED);
+    this.blobMesh = instanced(
+      new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -10 }),
+      CARS + PARKED + PEOPLE + 2
+    );
     const person = personGeometry();
     this.gait = new THREE.InstancedBufferAttribute(new Float32Array((PEOPLE + 1) * 2), 2);
     person.setAttribute('gait', this.gait);
@@ -223,11 +287,41 @@ export class Street {
     this.lampMesh = instanced(lampGeometry(), plain, LAMPS);
     this.bulbMesh = instanced(new THREE.BoxGeometry(0.06, 0.006, 0.018).translate(-0.14, 0.794, 0), this.bulb, LAMPS);
 
+    for (const mesh of [this.parkedMesh, this.palmMesh, this.treeMesh, this.lampMesh]) mesh.castShadow = true;
+    for (const mesh of [this.carMesh, this.parkedMesh, this.peopleMesh, this.palmMesh, this.treeMesh, this.lampMesh]) mesh.receiveShadow = true;
+
     this.beam = new THREE.Mesh(
       new THREE.PlaneGeometry(1.5, 2.2).rotateX(-Math.PI / 2).translate(0, 0.012, -1.25),
       new THREE.MeshBasicMaterial({ map: beamTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -12 })
     );
     this.group.add(this.beam);
+  }
+
+  // Long shadows of buildings and trees around the player. They are redrawn only when the
+  // player or the Sun has moved enough, because drawing them is slow.
+  shadows(renderer) {
+    const { sun } = this.city;
+    if (!this.shadowsOn) {
+      if (sun.castShadow) sun.castShadow = false;
+      return;
+    }
+    const { x, z } = this.player;
+    const now = [x, z, this.city.sunDir.x, this.city.sunDir.y, this.planted.loaded];
+    const old = this.shadowAt;
+    if (old && sun.castShadow && Math.hypot(x - old[0], z - old[1]) < 6 && Math.hypot(now[2] - old[2], now[3] - old[3]) < 0.012 && old[4] === now[4]) return;
+    this.shadowAt = now;
+    if (!sun.castShadow) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      Object.assign(sun.shadow.camera, { left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: 1, far: 260 });
+      sun.shadow.camera.updateProjectionMatrix();
+      sun.shadow.bias = -0.0012;
+      sun.shadow.radius = 2;
+    }
+    sun.target.position.set(x, this.city.groundAt(x, z), z);
+    sun.position.copy(sun.target.position).addScaledVector(this.city.sunDir, 120);
+    sun.target.updateMatrixWorld();
+    renderer.shadowMap.needsUpdate = true;
   }
 
   // Puts the player in a car on the street closest to a point. False if none has loaded yet.
@@ -252,6 +346,9 @@ export class Street {
     this.peopleMesh.setColorAt(0, new THREE.Color('#38e0d0'));
     this.recolour();
     this.planted = null;
+    this.parked = [];
+    this.shadowAt = null;
+    this.shadowsOn ??= true;
     this.safe = [this.car.x, this.car.z, this.car.yaw];
     this.radarClock = 0;
     this.viewYaw = this.car.yaw;
@@ -269,6 +366,7 @@ export class Street {
     this.on = false;
     this.group.removeFromParent();
     this.city.setStreetLevel(false);
+    this.city.sun.castShadow = false;
     this.city = null;
     this.camera.near = 0.1;
     this.camera.fov = 50;
@@ -281,6 +379,12 @@ export class Street {
     this.glow.color.setScalar(0.7 + dark * 0.9);
     this.bulb.color.set('#ffd9a0').multiplyScalar(0.5 + dark * 1.3);
     this.beam.material.opacity = dark * 0.3;
+    this.blobMesh.material.opacity = 0.75 - dark * 0.3;
+    if (this.city.reflection) {
+      const first = !this.shiny.envMap;
+      this.shiny.envMap = this.city.reflection.texture;
+      if (first) this.shiny.needsUpdate = true;
+    }
   }
 
   recolour() {
@@ -318,7 +422,7 @@ export class Street {
     }
     const reach = (c) => Math.hypot(c.x - walker.x, c.z - walker.z);
     let best = car;
-    for (const t of this.traffic) if (t.live && reach(t) < reach(best)) best = t;
+    for (const t of [...this.traffic, ...this.parked]) if (t.live && reach(t) < reach(best)) best = t;
     if (reach(best) > 0.6) return 'Walk closer to a car, then press G.';
     if (best !== car) {
       Object.assign(car, { x: best.x, z: best.z, yaw: best.yaw, colour: best.colour });
@@ -561,7 +665,7 @@ export class Street {
       car.vz *= 0.75;
       break;
     }
-    for (const t of this.traffic) {
+    for (const t of [...this.traffic, ...this.parked]) {
       if (!t.live) continue;
       const dx = car.x - t.x;
       const dz = car.z - t.z;
@@ -625,8 +729,13 @@ export class Street {
     this.planted = { x, z, loaded };
     const spots = [];
     const posts = [];
+    const bays = [];
     for (const r of city.roadsNear(x, z, PLANT_REACH)) {
       if (r.rank === 0 || r.rank > 4) continue;
+      if (r.length === undefined) {
+        r.length = 0;
+        for (let i = 0; i + 1 < r.count; i++) r.length += Math.hypot(r.p[i * 2 + 2] - r.p[i * 2], r.p[i * 2 + 3] - r.p[i * 2 + 1]);
+      }
       let along = 0;
       let nextTree = 1.6;
       let nextLamp = 0;
@@ -636,16 +745,26 @@ export class Street {
         const length = Math.hypot(bx - ax, bz - az);
         const hx = (bx - ax) / length;
         const hz = (bz - az) / length;
-        const at = (s, side, offset) => {
+        const at = (s, side, offset, most = 0) => {
           const px = ax + hx * (s - along) - hz * side * offset;
           const pz = az + hz * (s - along) + hx * side * offset;
           const d = Math.hypot(px - x, pz - z);
-          return d < PLANT_REACH && city.maskAt(px, pz) === 0 && !city.isWater(px, pz) ? { px, pz, d, yaw: yawOf(hx, hz) + (side < 0 ? Math.PI : 0) } : null;
+          return d < PLANT_REACH && (city.maskAt(px, pz) === 0 || city.maskAt(px, pz) === most) && !city.isWater(px, pz) ? { px, pz, d, yaw: yawOf(hx, hz) + (side < 0 ? Math.PI : 0) } : null;
         };
         for (; nextTree < along + length; nextTree += 1.35) {
           treeSide = -treeSide;
           const t = at(nextTree, treeSide, r.half + 0.3);
           if (t) spots.push(t);
+        }
+        // Parked cars, half on the kerb. The gaps depend only on the place, so they stay put.
+        for (let s = Math.ceil(along / 0.8) * 0.8; s < along + length; s += 0.8) {
+          for (const side of r.rank < 4 ? [-1, 1] : []) {
+            const a = at(s, side, r.half + 0.03, 2);
+            const junction = Math.min(s, r.length - s) < 1.3;
+            if (!a || junction || a.d > 45) continue;
+            const chance = Math.abs(Math.sin(a.px * 41.3 + a.pz * 17.7) * 9631.7) % 1;
+            if (chance < 0.3) bays.push({ x: a.px, z: a.pz, d: a.d, yaw: a.yaw + (city.style.left ? Math.PI : 0), colour: PAINTS[Math.floor(chance * 33.3) % PAINTS.length], live: true, speed: 0 });
+          }
         }
         // The same spacing as the pools of light painted on the road.
         for (; nextLamp < along + length; nextLamp += 3.5) {
@@ -672,6 +791,15 @@ export class Street {
     set(palms ? this.palmMesh : this.treeMesh, spots, TREES, 1);
     set(this.lampMesh, posts, LAMPS, 0);
     set(this.bulbMesh, posts, LAMPS, 0);
+    // Keep cars clear of each other, and of the player on arrival.
+    this.parked = [];
+    for (const b of bays.sort((p, q) => p.d - q.d)) {
+      if (this.parked.length >= PARKED) break;
+      if (Math.hypot(b.x - this.car.x, b.z - this.car.z) > 0.5 && this.parked.every((o) => Math.hypot(o.x - b.x, o.z - b.z) > 0.55)) this.parked.push(b);
+    }
+    const paintOf = new THREE.Color();
+    this.parked.forEach((p, i) => this.parkedMesh.setColorAt(i, paintOf.set(p.colour)));
+    if (this.parkedMesh.instanceColor) this.parkedMesh.instanceColor.needsUpdate = true;
   }
 
   // ----- Drawing -----
@@ -692,6 +820,10 @@ export class Street {
     const lean = i === 0 ? c.steer * Math.hypot(c.vx, c.vz) * 0.012 : 0;
     this.q.setFromEuler(this.euler.set(c.pitch, c.yaw, c.roll - lean));
     this.m.compose(this.v.set(c.x, this.height(c.x, c.z), c.z), this.q, this.normal.setScalar(1));
+    if (i > CARS) {
+      this.parkedMesh.setMatrixAt(i - CARS - 1, this.m);
+      return;
+    }
     this.carMesh.setMatrixAt(i, this.m);
     this.lightMesh.setMatrixAt(i, this.m);
     if (i === 0) {
@@ -710,6 +842,8 @@ export class Street {
         this.lightMesh.setMatrixAt(i + 1, hidden);
       }
     });
+    this.parked.forEach((p, i) => (p.live ? this.setCar(CARS + 1 + i, p, dt) : this.parkedMesh.setMatrixAt(i, hidden)));
+    this.parkedMesh.count = this.parked.length;
     const person = (i, p, swing, skin) => {
       this.q.setFromAxisAngle(UP, p.yaw);
       this.m.compose(this.v.set(p.x, this.height(p.x, p.z), p.z), this.q, this.normal.setScalar(1));
@@ -720,7 +854,18 @@ export class Street {
     if (this.driving) this.peopleMesh.setMatrixAt(0, hidden);
     else person(0, this.walker, clamp(Math.abs(this.walker.speed) * 2.4, 0, 0.95), 0.3);
     this.people.forEach((p, i) => (p.live ? person(i + 1, p, p.shy > 0 ? 0.9 : 0.5, p.skin) : this.peopleMesh.setMatrixAt(i + 1, hidden)));
-    for (const mesh of [this.carMesh, this.lightMesh, this.peopleMesh]) mesh.instanceMatrix.needsUpdate = true;
+    // A soft dark patch under everything that moves.
+    let n = 0;
+    const blob = (o, wide, long) => {
+      this.q.setFromAxisAngle(UP, o.yaw);
+      this.m.compose(this.v.set(o.x, this.height(o.x, o.z) + 0.003, o.z), this.q, this.normal.set(wide, 1, long));
+      this.blobMesh.setMatrixAt(n++, this.m);
+    };
+    for (const o of [this.car, ...this.traffic, ...this.parked]) if (o === this.car || o.live) blob(o, 0.3, 0.6);
+    for (const o of this.people) if (o.live) blob(o, 0.085, 0.085);
+    if (!this.driving) blob(this.walker, 0.085, 0.085);
+    this.blobMesh.count = n;
+    for (const mesh of [this.carMesh, this.lightMesh, this.peopleMesh, this.parkedMesh, this.blobMesh]) mesh.instanceMatrix.needsUpdate = true;
     this.gait.needsUpdate = true;
   }
 

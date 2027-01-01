@@ -1,7 +1,8 @@
 // Full-screen maps of each world, using free public services that need no API key.
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { loadSatellites, locate, FAMOUS } from './satellites.js';
+import { loadSatellites, locate } from './satellites.js';
+import { describe as describeSatellite } from './satellite-info.js';
 
 const TREK = 'https://trek.nasa.gov/tiles';
 const TREK_CREDIT = 'Map: NASA/JPL Solar System Treks';
@@ -371,7 +372,7 @@ export class Explorer {
     this.note('Finding satellites…');
     let list;
     try {
-      list = (await loadSatellites()).filter((s) => FAMOUS[s.id]);
+      list = (await loadSatellites()).filter((s) => s.label);
     } catch {
       if (visit === this.visit) this.note('Satellite positions are not available right now.');
       return;
@@ -392,6 +393,10 @@ export class Explorer {
       L.polyline(path, { color: '#8dffb0', weight: 1.5, opacity: 0.6, dashArray: '4 6', interactive: false }).addTo(this.sats);
       const marker = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 2, fillColor: '#2fd37a', fillOpacity: 1, bubblingMouseEvents: false });
       marker.bindTooltip('', { permanent: true, direction: 'right', offset: [8, 0] }).addTo(this.sats);
+      marker.on('click', () => {
+        const d = describeSatellite(s);
+        this.note(`${d.name}: ${d.fact} Height ${d.stats.Height}, one lap in ${d.stats['One lap']}.`);
+      });
       return { s, marker };
     });
     const tick = () => {
@@ -399,14 +404,14 @@ export class Explorer {
         const at = locate(s.rec);
         if (!at) continue;
         marker.setLatLng([at.lat, at.lon]);
-        marker.setTooltipContent(`${FAMOUS[s.id].name}: ${Math.round(at.height)} km up, ${at.speed.toFixed(1)} km/s`);
+        marker.setTooltipContent(`${s.label}: ${Math.round(at.height)} km up, ${at.speed.toFixed(1)} km/s`);
       }
     };
     tick();
     this.satTimer = setInterval(tick, 1000);
     this.satBtn.setAttribute('aria-pressed', 'true');
     if (this.map.getZoom() > 3) this.map.setZoom(2);
-    this.note('Where they are at this moment. The dotted lines show the next 90 minutes.');
+    this.note('Where they are at this moment. The dotted lines show the next 90 minutes. Click one to learn what it does.');
   }
 
   close() {

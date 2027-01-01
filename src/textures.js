@@ -1,16 +1,5 @@
-// Small textures drawn in code: Saturn's rings and soft glows.
+// Small textures drawn in code: soft glows.
 import * as THREE from 'three';
-
-// Small seeded random generator so the rings look the same on each load.
-function rng(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function canvas(w, h) {
   const c = document.createElement('canvas');
@@ -24,31 +13,6 @@ function toTexture(c) {
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
   return t;
-}
-
-export function saturnRings() {
-  const [c, ctx] = canvas(512, 4);
-  const r = rng(11);
-  const img = ctx.createImageData(512, 4);
-  let level = 0.6;
-  for (let x = 0; x < 512; x++) {
-    const t = x / 511;
-    if (x % 6 === 0) level = 0.35 + r() * 0.65;
-    let alpha = level;
-    if (t > 0.58 && t < 0.64) alpha = 0.04; // the Cassini Division
-    if (t < 0.12) alpha *= t / 0.12;
-    if (t > 0.94) alpha *= (1 - t) / 0.06;
-    const shade = 0.75 + r() * 0.25;
-    for (let y = 0; y < 4; y++) {
-      const i = (y * 512 + x) * 4;
-      img.data[i] = 226 * shade;
-      img.data[i + 1] = 200 * shade;
-      img.data[i + 2] = 158 * shade;
-      img.data[i + 3] = alpha * 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return toTexture(c);
 }
 
 // Neutral version of the glow, for anything that is tinted by its material.

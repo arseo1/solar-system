@@ -6,14 +6,18 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SUN, PLANETS } from './data.js';
-import { saturnRings, glow, softDot } from './textures.js';
-import { sunMaterial, atmosphere, asteroidBelt, milkyWay, Comet, Impacts, Sound } from './effects.js';
+import { glow, softDot } from './textures.js';
+import { sunMaterial, atmosphere, asteroidBelt, Comet, Impacts, Sound } from './effects.js';
 import { Ship, SHIP_CRUISE, SPACE_EDGE, MAX_ZOOM } from './ship.js';
 import { Lasers } from './lasers.js';
 import { Surface, SURFACES, CEILING } from './surface.js';
 import { Street } from './street.js';
-import { Satellites, loadSatellites, TIME_SPEED } from './satellites.js';
-import { TIME_NAMES, streetDataAddress, CityWorld, PLACES, nearestPlace } from './city.js';
+import { Satellites, loadSatellites, locate, TIME_SPEED } from './satellites.js';
+import { partOfDay } from './look.js';
+import { Rain } from './rain.js';
+import { loadPicture, setPicture, sharpen, earthMaterial, ringMaterial, shadeByRings, milkyWaySky } from './planets.js';
+import { describe, loadDetails, KINDS } from './satellite-info.js';
+import { streetDataAddress, CityWorld, PLACES, nearestPlace } from './city.js';
 import { Cosmos, LEVELS } from './cosmos.js';
 import { Explorer } from './explorer.js';
 import './style.css';
@@ -46,11 +50,21 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 app.appendChild(renderer.domElement);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; // bright light rolls off as it does on film
+renderer.toneMappingExposure = 1.25;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false; // the street decides when shadows are redrawn
 
 const labelRenderer = new CSS2DRenderer();
 labelRenderer.setSize(window.innerWidth, window.innerHeight);
 labelRenderer.domElement.className = 'label-layer';
 document.body.appendChild(labelRenderer.domElement);
+// Scrolling with the pointer over a label still zooms.
+labelRenderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  renderer.domElement.dispatchEvent(new WheelEvent('wheel', e));
+}, { passive: false });
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 4000);
@@ -84,7 +98,7 @@ scene.add(new THREE.AmbientLight(0x8899cc, 0.12));
 
 // ---------- Stars ----------
 {
-  const count = 5000;
+  const count = 2200; // the brightest; the photograph behind holds the rest
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
   const v = new THREE.Vector3();
@@ -106,7 +120,7 @@ scene.add(new THREE.AmbientLight(0x8899cc, 0.12));
   );
 }
 
-scene.add(milkyWay());
+scene.add(milkyWaySky());
 
 const BELT_INNER = 29;
 const BELT_OUTER = 34.2;
@@ -150,20 +164,8 @@ function addPickTarget(body) {
 const glowTexture = glow();
 
 // Planets start as a plain colour and get their real surface map once it has loaded.
-const textureLoader = new THREE.TextureLoader();
-function useRealTexture(name, apply) {
-  textureLoader.load(`/textures/${name}.jpg`, (t) => {
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 8;
-    apply(t);
-  });
-}
-function applyMap(material, name) {
-  useRealTexture(name, (t) => {
-    material.map = t;
-    material.color.set(0xffffff);
-    material.needsUpdate = true;
-  });
+function applyMap(material, id) {
+  loadPicture(`${id}.jpg`, (t) => setPicture(material, id, t));
 }
 
 // Sun
@@ -191,6 +193,7 @@ function applyMap(material, name) {
 }
 
 // Planets
+let updateRingShade = null;
 PLANETS.forEach((data, index) => {
   const holder = new THREE.Group(); // moves around the Sun
   const tilted = new THREE.Group(); // carries the axial tilt
@@ -198,8 +201,8 @@ PLANETS.forEach((data, index) => {
   holder.add(tilted);
 
   const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(data.radius, 48, 24),
-    new THREE.MeshStandardMaterial({ color: PLACEHOLDER[data.id], roughness: 0.9, metalness: 0 })
+    new THREE.SphereGeometry(data.radius, 96, 48),
+    data.id === 'earth' ? earthMaterial(PLACEHOLDER.earth) : new THREE.MeshStandardMaterial({ color: PLACEHOLDER[data.id], roughness: 0.95, metalness: 0 })
   );
   tilted.add(mesh);
   applyMap(mesh.material, data.id);
@@ -219,26 +222,22 @@ PLANETS.forEach((data, index) => {
     }
     const rings = new THREE.Mesh(
       geo,
-      new THREE.MeshBasicMaterial({
-        map: saturnRings(),
-        side: THREE.DoubleSide,
-        transparent: true,
-        depthWrite: false,
-      })
+      ringMaterial(holder, data.radius)
     );
     rings.rotation.x = -Math.PI / 2;
     tilted.add(rings);
+    updateRingShade = shadeByRings(mesh.material, tilted, inner, outer);
   }
 
   let cloudLayer = null;
   if (data.id === 'earth') {
     cloudLayer = new THREE.Mesh(
-      new THREE.SphereGeometry(data.radius * 1.015, 48, 24),
+      new THREE.SphereGeometry(data.radius * 1.012, 96, 48),
       new THREE.MeshStandardMaterial({ transparent: true, opacity: 0, depthWrite: false, roughness: 1 })
     );
     tilted.add(cloudLayer);
     const { material } = cloudLayer;
-    useRealTexture('earth-clouds', (t) => {
+    loadPicture('earth-clouds.jpg', (t) => {
       t.colorSpace = THREE.NoColorSpace; // brightness is used as opacity
       material.alphaMap = t;
       material.opacity = 1;
@@ -250,7 +249,7 @@ PLANETS.forEach((data, index) => {
   if (data.moon) {
     moonPivot = new THREE.Group();
     const moon = new THREE.Mesh(
-      new THREE.SphereGeometry(0.27, 24, 12),
+      new THREE.SphereGeometry(0.27, 48, 24),
       new THREE.MeshStandardMaterial({ color: 0x8c8c8c, roughness: 1 })
     );
     moon.position.x = 2.1;
@@ -315,6 +314,7 @@ function placeBodies() {
     body.holder.position.set(Math.cos(a) * d.distance, 0, -Math.sin(a) * d.distance);
     if (body.moonPivot) body.moonPivot.rotation.y = (simDays / 27.3) * TAU;
   }
+  updateRingShade?.();
 }
 
 // Real spin rates would be a blur at this time scale, so spin is slowed down
@@ -351,6 +351,7 @@ function viewOffset(body) {
 }
 
 function focusOn(body, duration = 1.8) {
+  sharpen(body);
   if (ship.active) leaveShip();
   if (focused) focused.label.visible = true;
   if (body) body.label.visible = false;
@@ -685,6 +686,7 @@ function setMode(next, nextScene) {
     if (o.isCSS2DObject) o.element.style.display = 'none';
   });
   mode = next;
+  renderer.toneMappingExposure = next === 'surface' ? 1.05 : 1.25;
   sound.setPlace(next === 'solar' ? 'space' : next === 'surface' ? 'air' : 'cosmos');
   activeScene = nextScene;
   renderPass.scene = nextScene;
@@ -728,7 +730,7 @@ function enterSurface(planet, city) {
   cityRow.hidden = planet.id !== 'earth';
   streetRow.hidden = !city;
   document.body.classList.toggle('in-city', Boolean(city));
-  city?.setTime(timeOfDay);
+  if (city) showHour(true);
   credit.hidden = !city;
   document.getElementById('hud-place').textContent = city ? city.place.name : planet.name;
   if (city) {
@@ -757,18 +759,78 @@ cityPick.addEventListener('change', () => {
   if (place) flyToPlace(place);
 });
 
-const satellites = new Satellites(earthBody.mesh.parent, softDot(), (text) => toast(text, 9));
+const satellites = new Satellites(earthBody.mesh.parent, softDot(), (sat) => showSatellite(sat));
 function updateSatellites(dt) {
   const near = camera.position.distanceTo(earthBody.holder.position) < 45;
-  satellites.update(paused ? 0 : dt, near);
+  satellites.update(paused ? 0 : dt, near, camera);
   for (const b of bodies) b.moons?.forEach((m) => (m.label.visible = b === focused));
 }
+
+// ----- One satellite's details -----
+const satSearch = document.getElementById('sat-search');
+const satKey = document.getElementById('sat-key');
+const infoLink = document.getElementById('info-link');
+let chosenSat = null;
+
+for (const { name, colour } of Object.values(KINDS)) {
+  const item = document.createElement('span');
+  const dot = document.createElement('i');
+  dot.style.background = colour;
+  item.append(dot, name);
+  satKey.append(item);
+}
+
+async function showSatellite(sat) {
+  if (focused !== earthBody) return;
+  chosenSat = sat;
+  satellites.select(sat);
+  const details = await loadDetails();
+  if (chosenSat !== sat) return; // another one was clicked meanwhile
+  const d = describe(sat, details[sat.id]);
+  renderInfo(d);
+  document.getElementById('close').textContent = '← Back to Earth';
+  document.getElementById('info-stats').before(document.getElementById('info-fact')); // what it does comes first
+  info.scrollTop = 0;
+  infoLink.hidden = !d.website;
+  if (d.website) infoLink.href = d.website;
+  mapBtn.hidden = landBtn.hidden = true;
+}
+
+function forgetSatellite() {
+  chosenSat = null;
+  satellites.select(null);
+  infoLink.hidden = true;
+  infoLive.after(document.getElementById('info-fact'));
+  document.getElementById('close').textContent = '← Overview';
+}
+
+let satNamesListed = false;
+satSearch.addEventListener('focus', async () => {
+  if (satNamesListed) return;
+  satNamesListed = true;
+  const list = await loadSatellites().catch(() => []);
+  document.getElementById('sat-names').append(...list.map((s) => new Option(s.label && s.label !== s.name ? `${s.label} (${s.name})` : s.name)));
+});
+satSearch.addEventListener('change', async () => {
+  const wanted = satSearch.value.trim().toUpperCase();
+  if (!wanted) return;
+  const list = await loadSatellites().catch(() => []);
+  const names = (s) => [s.name, s.label ?? '', `${s.label} (${s.name})`].map((n) => n.toUpperCase());
+  const match = list.find((s) => names(s).includes(wanted)) ?? list.find((s) => names(s).some((n) => n.startsWith(wanted))) ?? list.find((s) => names(s).some((n) => n.includes(wanted)));
+  if (!match) {
+    toast(`No satellite called “${satSearch.value.trim()}” in this list.`);
+    return;
+  }
+  satSearch.value = '';
+  satSearch.blur();
+  showSatellite(match);
+});
 
 document.getElementById('sats-open').addEventListener('click', async () => {
   visit(earthBody);
   try {
     const { length } = await loadSatellites();
-    toast(`The dots around Earth are ${length.toLocaleString('en')} real satellites. Blue: low orbit. Yellow: navigation. Orange: fixed above the equator. Click a name such as ISS to learn more.`, 12);
+    toast(`The dots around Earth are ${length.toLocaleString('en')} real satellites. Click any dot to learn what it is, or search for one by name.`, 10);
   } catch {
     toast('The satellites could not be loaded. Please refresh the page.');
   }
@@ -782,7 +844,50 @@ const radioBtn = document.getElementById('radio');
 const radar = document.getElementById('radar');
 const hudStreet = document.getElementById('hud-street');
 const street = new Street(ship, sound, radar, renderer.domElement);
-let timeOfDay = 'Day';
+
+// The city clock: a whole day passes in 24 minutes.
+const HOURS = [8, 12.5, 18.6, 22]; // where the T key jumps to
+const rain = new Rain();
+const rainBtn = document.getElementById('rain');
+let hour = 10;
+let raining = false;
+let wet = 0; // follows the weather slowly
+let skyAge = 0;
+let hourAge = 0;
+
+// Applies the hour to the city. `now` also renews the reflections at once.
+function showHour(now) {
+  if (!surface?.real) return;
+  surface.setHour(hour, 0.35 + wet * 0.6);
+  if (now || skyAge > 20) {
+    skyAge = 0;
+    surface.reflectSky(renderer);
+  }
+  if (street.on) street.setLights();
+  const minutes = Math.floor((hour % 1) * 60);
+  timeBtn.textContent = `🕒 ${String(Math.floor(hour)).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${partOfDay(hour)}`;
+}
+
+function updateClock(dt) {
+  hour = (hour + dt / 60) % 24;
+  const target = raining ? 1 : 0;
+  const before = wet;
+  wet += THREE.MathUtils.clamp(target - wet, -dt / 9, dt / 4);
+  surface.look.uWet.value = wet;
+  skyAge += dt;
+  hourAge += dt;
+  if (hourAge > 0.5 || (before !== wet && hourAge > 0.1)) {
+    hourAge = 0;
+    showHour(wet !== before && skyAge > 1.5);
+  }
+  rain.update(surface.scene, time, camera, raining ? Math.min(1, wet * 2) : Math.max(0, wet - 0.5) * 2, surface.look.uSkyTint.value);
+  sound.rain(raining ? wet : 0);
+}
+
+function toggleRain() {
+  raining = !raining;
+  rainBtn.textContent = raining ? '☀ Stop rain' : '🌧 Rain';
+}
 
 function setStreetUi(on) {
   document.body.classList.toggle('street', on);
@@ -800,6 +905,7 @@ function enterStreet(x, z) {
   sound.engine(0);
   sound.setPlace('car');
   setStreetUi(true);
+  showHour(true);
   toast(`You are driving in ${surface.place.name}. The streets, names and building shapes are real; the cars, people, shops and trees are added.`, 8);
   return true;
 }
@@ -830,17 +936,15 @@ function toggleStreet() {
 
 function changeTime() {
   if (!surface?.real) return;
-  timeOfDay = TIME_NAMES[(TIME_NAMES.indexOf(timeOfDay) + 1) % TIME_NAMES.length];
-  timeBtn.textContent = timeOfDay;
-  surface.setTime(timeOfDay);
-  if (street.on) street.setLights();
+  hour = HOURS.find((h) => h > hour + 0.2) ?? HOURS[0];
+  showHour(true);
 }
 
 function toggleRadio() {
   radioBtn.textContent = sound.radio() ? 'Radio: on' : 'Radio: off';
 }
 
-for (const [btn, run] of [[streetBtn, toggleStreet], [timeBtn, changeTime], [radioBtn, toggleRadio]]) {
+for (const [btn, run] of [[streetBtn, toggleStreet], [timeBtn, changeTime], [rainBtn, toggleRain], [radioBtn, toggleRadio]]) {
   btn.addEventListener('click', () => {
     btn.blur(); // give the keyboard back to the car
     run();
@@ -850,6 +954,7 @@ document.getElementById('drive').addEventListener('click', () => flyToPlace(PLAC
 
 function updateStreet(dt) {
   const hit = street.update(dt);
+  street.shadows(renderer);
   if (hit > 0.5) {
     sound.crash(hit);
     if (!reducedMotion) shake = Math.min(0.8, hit * 0.2);
@@ -924,6 +1029,7 @@ function findCoast(s) {
 
 function restoreShipToSpace() {
   leaveStreet();
+  sound.rain(0);
   streetRow.hidden = true;
   scene.add(ship.group);
   ship.speedScale = 1;
@@ -946,6 +1052,7 @@ function returnToSpace() {
 
 const before = new THREE.Vector3();
 function updateSurface(dt) {
+  if (surface.real) updateClock(dt);
   if (street.on) {
     updateStreet(dt);
     return;
@@ -1273,12 +1380,19 @@ let arrivedAt = 0;
 // Real distance covered since the visitor arrived, at the body's real speed.
 function updateLiveDistance() {
   if (!focused) return;
+  if (chosenSat) {
+    const at = locate(chosenSat.rec);
+    if (at) infoLive.textContent = `Right now: ${Math.round(at.height).toLocaleString('en')} km above ${Math.abs(at.lat).toFixed(1)}° ${at.lat < 0 ? 'S' : 'N'}, ${Math.abs(at.lon).toFixed(1)}° ${at.lon < 0 ? 'W' : 'E'}, moving at ${at.speed.toFixed(2)} km/s.`;
+    return;
+  }
   const km = Math.round(((performance.now() - arrivedAt) / 1000) * focused.data.kms);
   infoLive.textContent = `${focused.data.name} has moved ${km.toLocaleString('en')} km since you arrived`;
   if (focused === earthBody && satellites.count) infoLive.textContent += `. ${satellites.count} real satellites shown, at ${TIME_SPEED}× speed.`;
 }
 
 function showInfo(body) {
+  forgetSatellite();
+  satSearch.hidden = satKey.hidden = body !== earthBody;
   arrivedAt = performance.now();
   infoLive.textContent = '';
   mapBtn.hidden = !body;
@@ -1330,9 +1444,10 @@ for (const body of bodies) {
   navButtons.set(body, btn);
 }
 
-document.getElementById('close').addEventListener('click', () => visit(null));
+document.getElementById('close').addEventListener('click', () => (chosenSat ? showInfo(earthBody) : visit(null)));
 window.addEventListener('keydown', (e) => {
   if (compare.open) return; // the dialog handles its own keys
+  if (e.target.matches?.('input[type="search"]') && e.key !== 'Escape') return; // typing a name
   if (explorer.isOpen) {
     if (e.key === 'Escape') explorer.close();
     return;
@@ -1346,6 +1461,7 @@ window.addEventListener('keydown', (e) => {
   if (mode === 'surface' && surface?.real && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.code === 'KeyV') toggleStreet();
     if (e.code === 'KeyT') changeTime();
+    if (e.code === 'KeyN') toggleRain();
     if (street.on && e.code === 'KeyR') toggleRadio();
     if (street.on && e.code === 'KeyH') street.horn();
     if (street.on && e.code === 'KeyG') {
@@ -1405,6 +1521,11 @@ canvasEl.addEventListener('pointerup', (e) => {
   const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
   downAt = null;
   if (moved > 5) return; // it was a drag, not a click
+  const sat = focused === earthBody && satellites.pick(camera, e.clientX, e.clientY);
+  if (sat) {
+    showSatellite(sat);
+    return;
+  }
   const body = bodyUnderPointer(e);
   if (!body) return;
   if (body !== focused) {
@@ -1419,7 +1540,8 @@ for (const type of ['pointerup', 'pointercancel']) {
 }
 canvasEl.addEventListener('pointermove', (e) => {
   if (e.buttons || ship.active || mode !== 'solar') return;
-  canvasEl.style.cursor = pointerCursor(bodyUnderPointer(e));
+  const overSatellite = focused === earthBody && satellites.pick(camera, e.clientX, e.clientY);
+  canvasEl.style.cursor = overSatellite ? 'pointer' : pointerCursor(bodyUnderPointer(e));
 });
 
 // ---------- Resize + loop ----------
@@ -1444,6 +1566,8 @@ function adaptResolution(seconds) {
   if (sampleTime < 2) return;
   const fps = sampleFrames / sampleTime;
   sampleTime = sampleFrames = 0;
+  // Shadows are the first thing to go on a computer that cannot keep up.
+  if (fps < 24 && street.on && ratio <= fullRatio * 0.65) street.shadowsOn = false;
   if (fps >= 42 || ratio <= fullRatio * 0.65) return;
   ratio = Math.max(fullRatio * 0.65, ratio * 0.85);
   renderer.setPixelRatio(ratio);

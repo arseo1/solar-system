@@ -21,6 +21,8 @@
       <button id="close" type="button" aria-label="Back to overview">← Overview</button>
       <h2 id="info-name"></h2>
       <p id="info-type"></p>
+      <input id="sat-search" type="search" list="sat-names" placeholder="Search satellites by name" aria-label="Search satellites by name" hidden />
+      <datalist id="sat-names"></datalist>
       <div id="info-temp" hidden>
         <div><span>Coldest</span><b id="cold"></b><small id="cold-where"></small></div>
         <div><span>Hottest</span><b id="hot"></b><small id="hot-where"></small></div>
@@ -28,6 +30,8 @@
       <dl id="info-stats"></dl>
       <p id="info-live"></p>
       <p id="info-fact"></p>
+      <a id="info-link" target="_blank" rel="noopener noreferrer" hidden>Official website</a>
+      <p id="sat-key" aria-label="Satellite colours" hidden></p>
       <button id="open-map" type="button" hidden>Open real map</button>
       <button id="land" type="button" hidden>Fly over the surface</button>
     </aside>
@@ -71,6 +75,7 @@
       <div id="street-row" class="on-surface" hidden>
         <button id="street" type="button">🚗 Drive here</button>
         <button id="daytime" type="button">Day</button>
+        <button id="rain" type="button">🌧 Rain</button>
         <button id="radio" type="button" class="street-only">Radio: on</button>
       </div>
       <ul class="street-only">
@@ -79,7 +84,7 @@
         <li><kbd>Shift</kbd> faster, or run</li>
         <li><kbd>Space</kbd> handbrake · <kbd>H</kbd> horn</li>
         <li><kbd>G</kbd> get in or out of a car</li>
-        <li><kbd>T</kbd> day, sunset, night · <kbd>R</kbd> radio</li>
+        <li><kbd>T</kbd> time · <kbd>N</kbd> rain · <kbd>R</kbd> radio</li>
         <li><kbd>V</kbd> back to the ship</li>
         <li>Drag to look around · scroll to zoom</li>
       </ul>
@@ -91,7 +96,7 @@
         <li class="in-space"><kbd>Space</kbd> or hold mouse to fire</li>
         <li><kbd>Shift</kbd> boost</li>
         <li class="in-space">Scroll to zoom the camera</li>
-        <li class="on-surface city-only"><kbd>V</kbd> drive on the streets · <kbd>T</kbd> time of day</li>
+        <li class="on-surface city-only"><kbd>V</kbd> drive · <kbd>T</kbd> time of day · <kbd>N</kbd> rain</li>
         <li class="on-surface">Scroll out to go back to space</li>
         <li><kbd>F</kbd> or <kbd>Esc</kbd> leave ship</li>
         <li class="in-space"><kbd>Enter</kbd> go down to the planet nearby</li>

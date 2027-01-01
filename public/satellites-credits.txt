@@ -1,2 +1,2 @@
-satellites.txt: orbit data from the SatNOGS DB, https://db.satnogs.org/ (CC BY-SA 4.0), saved 1 January 2027.
-Reformatted from JSON to plain text.
+satellites.txt and satellite-info.json: data from the SatNOGS DB, https://db.satnogs.org/ (CC BY-SA 4.0), saved 1 January 2027.
+Reformatted and shortened. Descriptions of what satellites do were written for this project.
