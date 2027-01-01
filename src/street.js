@@ -533,8 +533,11 @@ export class Street {
     // Small steps, so a fast car cannot pass through a wall.
     let hit = 0;
     const steps = Math.max(1, Math.ceil((Math.hypot(car.vx, car.vz) * dt) / 0.1));
-    const clear = (x, z) => [-0.2, 0, 0.2].every((l) => !this.solid(x + nx * l, z + nz * l));
-    const trapped = !clear(car.x, car.z);
+    // Turning can push the nose or tail into a wall. The car may then only move
+    // where it is no deeper, and its middle never enters a building.
+    const depth = (x, z) => [-0.2, -0.1, 0.1, 0.2].filter((l) => this.solid(x + nx * l, z + nz * l)).length;
+    const trapped = this.solid(car.x, car.z);
+    const clear = (x, z) => !this.solid(x, z) && depth(x, z) <= depth(car.x, car.z);
     for (let s = 0; s < steps; s++) {
       const x = car.x + (car.vx * dt) / steps;
       const z = car.z + (car.vz * dt) / steps;
