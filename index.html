@@ -55,6 +55,13 @@
     <div id="crosshair" hidden></div>
     <canvas id="radar" width="360" height="360" aria-label="Radar" hidden></canvas>
 
+    <div id="hurt" aria-hidden="true"></div>
+    <div id="law" aria-label="Health and wanted level" hidden>
+      <b id="law-stars">☆☆☆☆☆</b>
+      <label>Health<span><i id="law-health"></i></span></label>
+      <label>Car<span><i id="law-car-health"></i></span></label>
+      <small id="law-weapon"></small>
+    </div>
     <section id="hud" aria-label="Flight display" hidden>
       <div class="score in-space">
         <span>Score</span>
@@ -82,8 +89,9 @@
         <li><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd> go / brake, back</li>
         <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> steer</li>
         <li><kbd>Shift</kbd> faster, or run</li>
-        <li><kbd>Space</kbd> handbrake · <kbd>H</kbd> horn</li>
-        <li><kbd>G</kbd> get in or out of a car</li>
+        <li><kbd>Space</kbd> handbrake, or shoot on foot</li>
+        <li><kbd>X</kbd> or click: shoot · <kbd>1</kbd>–<kbd>4</kbd> weapon</li>
+        <li><kbd>G</kbd> in or out of a car · <kbd>H</kbd> horn</li>
         <li><kbd>T</kbd> time · <kbd>N</kbd> rain · <kbd>R</kbd> radio</li>
         <li><kbd>V</kbd> back to the ship</li>
         <li>Drag to look around · scroll to zoom</li>

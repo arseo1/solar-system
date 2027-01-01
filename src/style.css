@@ -831,3 +831,83 @@ body:not([data-mode='surface']) .city-only {
   margin-right: 5px;
   border-radius: 50%;
 }
+
+/* ----- Health and wanted level ----- */
+#law {
+  position: fixed;
+  top: 46px;
+  right: 22px;
+  z-index: 2;
+  display: grid;
+  gap: 5px;
+  width: 176px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: #c9d2e6;
+  background: rgba(10, 14, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+#law[hidden],
+#law label[hidden] {
+  display: none;
+}
+
+#law-stars {
+  font-size: 23px;
+  letter-spacing: 3px;
+  line-height: 1;
+  color: #58627c;
+}
+
+#law-stars.wanted {
+  color: #ffd23f;
+  text-shadow: 0 0 10px rgba(255, 180, 40, 0.7);
+}
+
+#law label {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  align-items: center;
+}
+
+#law span {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+#law i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #47d77b;
+  transition: width 0.2s;
+}
+
+#law-car-health {
+  background: #5aa9ff !important;
+}
+
+#law small {
+  color: #fff;
+  font-size: 13px;
+}
+
+/* Red edges for a moment after being hit */
+#hurt {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(ellipse at center, transparent 52%, rgba(130, 0, 8, 0.6));
+  transition: opacity 0.7s;
+}
+
+#hurt.on {
+  opacity: 1;
+  transition: none;
+}

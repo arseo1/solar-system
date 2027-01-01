@@ -439,6 +439,57 @@ export class Sound {
     this.city = level(); // distant traffic
     hiss(filtered('lowpass', 190, this.city));
 
+    // Loud sounds go through here, and echo off the buildings.
+    this.loud = ctx.createGain();
+    this.loud.connect(this.master);
+    const room = ctx.createConvolver();
+    const tail = ctx.createBuffer(2, ctx.sampleRate * 1.7, ctx.sampleRate);
+    for (let side = 0; side < 2; side++) {
+      const t = tail.getChannelData(side);
+      for (let i = 0; i < t.length; i++) t[i] = (Math.random() * 2 - 1) * 0.5 * Math.exp((-i / ctx.sampleRate) * 4.2);
+      // A few clear slaps from walls nearby
+      for (const at of [0.043, 0.081, 0.137, 0.221]) t[Math.floor((at + side * 0.007) * ctx.sampleRate)] += 2.4 * (1 - at * 3);
+    }
+    room.buffer = tail;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.3;
+    this.loud.connect(filtered('lowpass', 2600, room));
+    room.connect(wet).connect(this.master);
+    // Overdrive gives gunfire its hard edge.
+    this.grit = ctx.createWaveShaper();
+    this.grit.curve = Float32Array.from({ length: 513 }, (_, i) => Math.tanh((i / 256 - 1) * 5));
+    const gritLevel = ctx.createGain();
+    gritLevel.gain.value = 0.55;
+    this.grit.connect(gritLevel).connect(this.loud);
+
+    // Helicopter: noise chopped by the blades
+    this.chopperGain = level(this.loud);
+    const blades = ctx.createGain();
+    blades.gain.value = 0.5;
+    blades.connect(this.chopperGain);
+    hiss(filtered('lowpass', 330, blades));
+    const chop = ctx.createOscillator();
+    chop.type = 'sawtooth';
+    chop.frequency.value = 11;
+    const chopDepth = ctx.createGain();
+    chopDepth.gain.value = -0.5;
+    chop.connect(chopDepth).connect(blades.gain);
+    chop.start();
+
+    this.sirenGain = level(this.loud);
+    this.sirenOsc = ctx.createOscillator();
+    this.sirenOsc.type = 'sawtooth';
+    this.sirenOsc.frequency.value = 960;
+    const wail = (this.wail = ctx.createOscillator());
+    wail.type = 'triangle';
+    wail.frequency.value = 0.24;
+    const sweep = ctx.createGain();
+    sweep.gain.value = 390;
+    wail.connect(sweep).connect(this.sirenOsc.frequency);
+    this.sirenOsc.connect(filtered('bandpass', 1250, this.sirenGain, 1.1)); // a horn speaker
+    this.sirenOsc.start();
+    wail.start();
+
     this.rainGain = level();
     hiss(filtered('highpass', 1500, this.rainGain, 0.4));
 
@@ -592,10 +643,15 @@ export class Sound {
     const now = this.ctx.currentTime;
     this.burst(now, 0.5, Math.min(1.2, 0.3 + force * 0.25), 'lowpass', 1600, this.master, 90);
     this.burst(now + 0.03, 0.3, 0.12 + force * 0.04, 'bandpass', 3400);
+    for (const f of [310, 523, 871]) this.ring('triangle', f, f * 0.94, now, 0.32, 0.03 + force * 0.02); // bent metal
+    if (force > 1.5) for (let i = 0; i < 9; i++) this.ring('sine', 2600 + Math.random() * 4200, 2500, now + 0.06 + Math.random() * 0.4, 0.07, 0.03); // glass
   }
 
   door() {
-    if (this.on) this.burst(this.ctx.currentTime, 0.13, 0.6, 'lowpass', 500, this.master, 90);
+    if (!this.on) return;
+    const now = this.ctx.currentTime;
+    this.burst(now, 0.035, 0.22, 'bandpass', 2300); // latch
+    this.burst(now + 0.05, 0.16, 0.8, 'lowpass', 480, this.master, 80);
   }
 
   splash() {
@@ -633,6 +689,142 @@ export class Sound {
     for (const [osc, ratio] of this.motorOscs) osc.frequency.setTargetAtTime((38 + revs * 120) * ratio, now, 0.06);
     this.motorTone.frequency.setTargetAtTime(220 + revs * (gas ? 1100 : 500), now, 0.08);
     this.motorGain.gain.setTargetAtTime(this.place === 'car' ? (gas ? 0.2 : 0.11) : 0, now, 0.08);
+  }
+
+  // Slow wail from far away, quick yelp when they are right behind you.
+  siren(level, close) {
+    if (!this.ctx) return;
+    this.sirenGain.gain.setTargetAtTime(level * level * 0.38, this.ctx.currentTime, 0.15);
+    this.wail.frequency.setTargetAtTime(close ? 3.1 : 0.24, this.ctx.currentTime, 0.1);
+  }
+
+  chopper(level) {
+    if (this.ctx) this.chopperGain.gain.setTargetAtTime(level * 1.1, this.ctx.currentTime, 0.3);
+  }
+
+  // One tone that dies away.
+  ring(type, from, to, at, length, volume, out = this.loud) {
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, at);
+    osc.frequency.exponentialRampToValueAtTime(to, at + length);
+    gain.gain.setValueAtTime(volume, at);
+    gain.gain.exponentialRampToValueAtTime(0.001, at + length);
+    osc.connect(gain).connect(out);
+    osc.start(at);
+    osc.stop(at + length + 0.02);
+  }
+
+  // weapon: 1 pistol, 2 machine gun, 3 rocket. Far shots are quieter, duller and later.
+  gun(weapon, distance) {
+    if (!this.on) return;
+    const now = this.ctx.currentTime + distance * 0.029; // sound covers 10 m in 29 ms
+    const near = 1 / (1 + distance * 0.35);
+    const vary = 0.92 + Math.random() * 0.16;
+    if (weapon === 3) {
+      this.burst(now, 0.12, 0.9, 'lowpass', 1800, this.grit, 200);
+      this.burst(now + 0.03, 1.1, 0.5, 'bandpass', 900, this.loud, 2600);
+      this.ring('sine', 110, 38, now, 0.3, 0.8);
+      return;
+    }
+    const size = weapon === 2 ? 0.75 : 1;
+    this.burst(now, 0.022, 0.9 * near * near, 'highpass', 2600 * vary, this.loud); // crack
+    this.burst(now, 0.13 * size, 1.1 * near, 'lowpass', (1200 + 3200 * near) * vary, this.grit, 260); // blast
+    this.ring('sine', 170 * vary, 46, now, 0.13 * size, 0.85 * near); // thump
+    if (distance) return;
+    this.burst(now + 0.055, 0.018, 0.12, 'bandpass', 3600); // the slide moving
+    for (const wait of [0.34, 0.43]) this.ring('sine', 4700 * vary, 4500 * vary, now + wait + Math.random() * 0.05, 0.07, 0.022); // spent case
+  }
+
+  // A bullet or fist landing
+  flesh(distance) {
+    if (!this.on) return;
+    const now = this.ctx.currentTime + 0.02;
+    const near = 1 / (1 + distance * 0.35);
+    this.burst(now, 0.07, 1.7 * near, 'lowpass', 750, this.master, 140);
+    this.burst(now + 0.012, 0.09, 0.7 * near, 'bandpass', 1500, this.master, 500);
+  }
+
+  metal(distance) {
+    if (!this.on) return;
+    const now = this.ctx.currentTime + 0.015;
+    const near = 1 / (1 + distance * 0.35);
+    this.burst(now, 0.04, 0.5 * near, 'bandpass', 3000);
+    for (const f of [640, 1370, 2210]) this.ring('triangle', f * (0.9 + Math.random() * 0.2), f * 0.9, now, 0.14, 0.09 * near);
+  }
+
+  ricochet(distance) {
+    if (!this.on) return;
+    const now = this.ctx.currentTime + 0.03;
+    const near = 1 / (1 + distance * 0.35);
+    this.burst(now, 0.06, 0.4 * near, 'bandpass', 1900);
+    if (Math.random() < 0.4) this.ring('sine', 3400 + Math.random() * 900, 1100, now, 0.35, 0.06 * near);
+  }
+
+  // A voice: a buzzing tone shaped by the resonances of an open mouth.
+  scream(distance, hurt) {
+    if (!this.on) return;
+    const { ctx } = this;
+    const now = ctx.currentTime + (hurt ? 0.03 : 0.15 + Math.random() * 0.2);
+    if (now < (this.nextScream ?? 0)) return;
+    this.nextScream = now + (hurt ? 0.25 : 0.9);
+    const high = Math.random() < 0.5;
+    const base = (high ? 400 : 210) * (0.9 + Math.random() * 0.25);
+    const length = hurt ? 0.42 : 0.75 + Math.random() * 0.4;
+    const volume = (hurt ? 1.9 : 1.5) / (1 + distance * 0.3);
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(base * 1.1, now);
+    osc.frequency.linearRampToValueAtTime(base * (hurt ? 1.35 : 1.9), now + length * 0.25);
+    osc.frequency.linearRampToValueAtTime(base * (hurt ? 0.7 : 1.45), now + length);
+    const shake = ctx.createOscillator();
+    shake.frequency.value = 27 + Math.random() * 12; // roughness
+    const depth = ctx.createGain();
+    depth.gain.value = base * 0.07;
+    shake.connect(depth).connect(osc.frequency);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(volume, now + 0.05);
+    gain.gain.setValueAtTime(volume, now + length * 0.55);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + length);
+    for (const [f, q, amount] of [[850, 6, 1], [1250, 8, 0.7], [2900, 9, 0.4]]) {
+      const mouth = ctx.createBiquadFilter();
+      mouth.type = 'bandpass';
+      mouth.frequency.value = f * (high ? 1.15 : 1);
+      mouth.Q.value = q;
+      const part = ctx.createGain();
+      part.gain.value = amount;
+      osc.connect(mouth).connect(part).connect(gain);
+    }
+    gain.connect(this.loud);
+    this.burst(now, length, volume * 0.05, 'bandpass', 2400, this.loud); // breath
+    for (const o of [osc, shake]) {
+      o.start(now);
+      o.stop(now + length + 0.05);
+    }
+  }
+
+  blast(distance) {
+    if (!this.on) return;
+    const now = this.ctx.currentTime + distance * 0.029;
+    const near = 1 / (1 + distance * 0.14);
+    this.burst(now, 0.05, near, 'highpass', 1500, this.loud);
+    this.burst(now, 0.6, 1.3 * near, 'lowpass', 2400, this.grit, 90);
+    this.burst(now + 0.05, 2.6, 0.9 * near, 'lowpass', 420, this.loud, 45); // rumble
+    this.ring('sine', 95, 24, now, 0.9, 1.1 * near);
+    for (let i = 0; i < 14; i++) this.burst(now + 0.3 + Math.random() * 1.3, 0.05, 0.14 * near * Math.random(), 'bandpass', 900 + Math.random() * 3000); // debris
+  }
+
+  punch(landed) {
+    if (!this.on) return;
+    const now = this.ctx.currentTime;
+    this.burst(now, 0.12, 0.14, 'bandpass', 700, this.master, 1500);
+    if (landed) this.burst(now + 0.07, 0.12, 0.7, 'lowpass', 420, this.master, 80);
+  }
+
+  thud(distance = 0) {
+    if (this.on) this.burst(this.ctx.currentTime + 0.3, 0.2, 2.4 / (1 + distance * 0.35), 'lowpass', 260, this.master, 55);
   }
 
   rain(level) {

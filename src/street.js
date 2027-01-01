@@ -2,6 +2,8 @@
 // trees, street lamps and a radar. 1 unit = 10 metres. Models face -Z.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Law } from './law.js';
+import { softDot } from './textures.js';
 
 const CARS = 26;
 const PEOPLE = 40;
@@ -244,10 +246,18 @@ export class Street {
     this.normal = new THREE.Vector3();
     this.orbit = { yaw: 0, pitch: 0, idle: 9 };
     let drag = null;
-    canvas.addEventListener('pointerdown', (e) => (drag = [e.clientX, e.clientY]));
-    window.addEventListener('pointerup', () => (drag = null));
+    let moved = 0;
+    canvas.addEventListener('pointerdown', (e) => {
+      drag = [e.clientX, e.clientY];
+      moved = 0;
+    });
+    window.addEventListener('pointerup', () => {
+      if (drag && moved < 6 && this.on) this.law.click = true; // a click shoots, a drag looks around
+      drag = null;
+    });
     window.addEventListener('pointermove', (e) => {
       if (!drag || !this.on) return;
+      moved += Math.abs(e.clientX - drag[0]) + Math.abs(e.clientY - drag[1]);
       this.orbit.yaw -= (e.clientX - drag[0]) * 0.006;
       this.orbit.pitch = clamp(this.orbit.pitch + (e.clientY - drag[1]) * 0.004, -0.25, 1);
       this.orbit.idle = 0;
@@ -276,7 +286,7 @@ export class Street {
     this.blobMesh = instanced(
       new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -10 }),
-      CARS + PARKED + PEOPLE + 2
+      CARS + PARKED + PEOPLE + 20
     );
     const person = personGeometry();
     this.gait = new THREE.InstancedBufferAttribute(new Float32Array((PEOPLE + 1) * 2), 2);
@@ -295,6 +305,8 @@ export class Street {
       new THREE.MeshBasicMaterial({ map: beamTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -12 })
     );
     this.group.add(this.beam);
+    this.dot = softDot();
+    this.law = new Law(this, { carGeometry, paint, personGeometry, personMaterial, shiny, glow: this.glow, lightGeometry });
   }
 
   // Long shadows of buildings and trees around the player. They are redrawn only when the
@@ -306,7 +318,7 @@ export class Street {
       return;
     }
     const { x, z } = this.player;
-    const now = [x, z, this.city.sunDir.x, this.city.sunDir.y, this.planted.loaded];
+    const now = [x, z, this.city.sunDir.x, this.city.sunDir.y, this.planted?.loaded];
     const old = this.shadowAt;
     if (old && sun.castShadow && Math.hypot(x - old[0], z - old[1]) < 6 && Math.hypot(now[2] - old[2], now[3] - old[3]) < 0.012 && old[4] === now[4]) return;
     this.shadowAt = now;
@@ -345,6 +357,7 @@ export class Street {
     this.people = Array.from({ length: PEOPLE }, () => ({ live: false, phase: Math.random() * 6, skin: Math.floor(Math.random() * 9) / 10, colour: pick(SHIRTS) }));
     this.peopleMesh.setColorAt(0, new THREE.Color('#38e0d0'));
     this.recolour();
+    this.law.reset();
     this.planted = null;
     this.parked = [];
     this.shadowAt = null;
@@ -372,6 +385,8 @@ export class Street {
     this.camera.fov = 50;
     this.camera.updateProjectionMatrix();
     this.sound.skid(0);
+    this.sound.siren(0);
+    this.sound.chopper(0);
   }
 
   setLights() {
@@ -416,23 +431,26 @@ export class Street {
         car.vx = car.vz = 0;
         this.driving = false;
         this.sound.door();
-        return 'You are on foot. Shift runs. Press G beside any car to drive it.';
+        return 'You are on foot. Shift runs, Space or a click shoots, 1 to 4 change weapon. Press G beside any car to drive it.';
       }
       return 'There is no room to get out here.';
     }
     const reach = (c) => Math.hypot(c.x - walker.x, c.z - walker.z);
     let best = car;
-    for (const t of [...this.traffic, ...this.parked]) if (t.live && reach(t) < reach(best)) best = t;
+    for (const t of [...this.traffic, ...this.parked]) if (t.live && !t.burnt && (reach(t) < reach(best) || (best === car && this.law.carHealth <= 1 && reach(t) < 0.6))) best = t;
+    if (best === car && this.law.carHealth <= 1) return 'That car is a wreck. Find another one.';
     if (reach(best) > 0.6) return 'Walk closer to a car, then press G.';
     if (best !== car) {
       Object.assign(car, { x: best.x, z: best.z, yaw: best.yaw, colour: best.colour });
       best.live = false;
+      this.law.carHealth = 100;
+      if (best.follow) this.law.crime(1.1); // somebody was driving it
       this.recolour();
     }
     car.vx = car.vz = 0;
     this.driving = true;
     this.sound.door();
-    return 'Driving. Space is the handbrake, H the horn, G gets you out.';
+    return 'Driving. Space is the handbrake, X shoots, H is the horn, G gets you out.';
   }
 
   horn() {
@@ -455,7 +473,8 @@ export class Street {
   }
 
   // Moves along the street, choosing a way at each junction. False if there is nowhere to go.
-  advance(f, distance, accept) {
+  // `choose(ways)` picks the way; without it the choice is random and obeys the signs.
+  advance(f, distance, accept, choose) {
     f.d += distance;
     for (let guard = 0; guard < 8; guard++) {
       const { length } = this.spot(f, 0);
@@ -463,23 +482,23 @@ export class Street {
       f.d -= length;
       f.i += f.dir;
       const atEnd = f.dir > 0 ? f.i >= f.road.count - 1 : f.i <= 0;
-      if (!atEnd && Math.random() > 0.3) continue;
+      if (!choose && !atEnd && Math.random() > 0.3) continue;
       const ways = [];
       for (const [road, i] of this.city.meeting(f.road, f.i)) {
         if (!accept(road)) continue;
         for (const dir of [1, -1]) {
-          if ((dir < 0 && road.oneway) || i + dir < 0 || i + dir >= road.count) continue;
-          if (road === f.road && dir !== f.dir) continue; // no U-turns
+          if ((dir < 0 && road.oneway && !choose) || i + dir < 0 || i + dir >= road.count) continue;
+          if (!choose && road === f.road && dir !== f.dir) continue; // no U-turns
           ways.push({ road, i, dir });
         }
       }
-      if (ways.length) Object.assign(f, pick(ways));
+      if (ways.length) Object.assign(f, choose ? choose(ways) : pick(ways));
       else if (atEnd) {
         // The street carries on in the next map tile, or ends here.
         const { p } = f.road;
         const next = this.city.nearestRoad(p[f.i * 2], p[f.i * 2 + 1], 1.2, (r) => r !== f.road && accept(r));
         if (next && next.i < next.road.count - 1) Object.assign(f, { road: next.road, i: next.i, dir: 1 });
-        else if (!f.road.oneway) f.dir = -f.dir;
+        else if (!f.road.oneway || choose) f.dir = -f.dir;
         else return false;
       }
     }
@@ -516,6 +535,7 @@ export class Street {
       if (!t.live) {
         this.spawn(t, drivable, this.settled ? 22 : 3);
         if (!t.live) continue;
+        t.health = 100;
         t.speed = 0;
       }
       const { road } = t.follow;
@@ -533,7 +553,7 @@ export class Street {
       };
       for (const o of this.traffic) if (o !== t && o.live && o.yaw !== undefined) give(o, true);
       give(this.car, false);
-      if (!this.driving) give(this.walker, false);
+      if (!this.driving && !(t.hurry > 0)) give(this.walker, false);
       if (t.stun > 0) {
         t.stun -= dt;
         target = 0;
@@ -564,9 +584,28 @@ export class Street {
       if (!p.live) {
         this.spawn(p, walkable, this.settled ? 12 : 1.5);
         if (!p.live) continue;
+        p.health = 60;
+        p.fear = p.down = 0;
         p.pace = 0.11 + Math.random() * 0.06;
         p.side = Math.random() < 0.5 ? 1 : -1;
         p.shy = 0;
+      }
+      if (p.down > 0) continue;
+      if (p.fear > 0 && p.x !== undefined && !p.place) {
+        // Running for their life, away from the player.
+        p.fear -= dt;
+        const away = Math.hypot(p.x - player.x, p.z - player.z) || 1e-3;
+        const turn = Math.sin(p.skin * 40 + p.phase * 0.05) * 0.7;
+        const yaw = yawOf((p.x - player.x) / away, (p.z - player.z) / away) + turn;
+        p.yaw = turnTo(p.yaw, yaw, 1 - Math.exp(-dt * 7));
+        const nx = p.x - Math.sin(p.yaw) * 0.5 * dt;
+        const nz = p.z - Math.cos(p.yaw) * 0.5 * dt;
+        if (!this.solid(nx, p.z)) p.x = nx;
+        if (!this.solid(p.x, nz)) p.z = nz;
+        p.phase += dt * 13;
+        p.shy = 0.3;
+        if (rush > 1.2 && Math.hypot(p.x - car.x, p.z - car.z) < 0.17) this.law.knockDown(p, 'person');
+        continue;
       }
       if (!this.advance(p.follow, p.pace * dt, walkable)) {
         p.live = false;
@@ -586,6 +625,10 @@ export class Street {
         p.x += dx * leap;
         p.z += dz * leap;
         p.shy = 1;
+      }
+      if (gap < 0.17 && rush > 1.6) {
+        this.law.knockDown(p, 'person');
+        continue;
       }
       if (gap < 0.2) {
         p.x = car.x + (dx / gap) * 0.2;
@@ -651,6 +694,7 @@ export class Street {
         continue;
       }
       hit = Math.hypot(car.vx, car.vz);
+      this.law.carHealth -= Math.max(0, hit - 2) * 4;
       if (clear(x, car.z)) {
         car.x = x;
         car.vz *= -0.2;
@@ -665,7 +709,7 @@ export class Street {
       car.vz *= 0.75;
       break;
     }
-    for (const t of [...this.traffic, ...this.parked]) {
+    for (const t of [...this.traffic, ...this.parked, ...this.law.cars]) {
       if (!t.live) continue;
       const dx = car.x - t.x;
       const dz = car.z - t.z;
@@ -686,6 +730,7 @@ export class Street {
         t.stun = 1.6;
         t.speed = 0;
         hit = Math.max(hit, into);
+        this.law.bump(t, into);
       }
     }
     if (city.isWater(car.x, car.z) && city.maskAt(car.x, car.z) !== 2) {
@@ -792,7 +837,8 @@ export class Street {
     set(this.lampMesh, posts, LAMPS, 0);
     set(this.bulbMesh, posts, LAMPS, 0);
     // Keep cars clear of each other, and of the player on arrival.
-    this.parked = [];
+    const burning = this.parked.filter((p) => p.burnt > 0);
+    this.parked = burning;
     for (const b of bays.sort((p, q) => p.d - q.d)) {
       if (this.parked.length >= PARKED) break;
       if (Math.hypot(b.x - this.car.x, b.z - this.car.z) > 0.5 && this.parked.every((o) => Math.hypot(o.x - b.x, o.z - b.z) > 0.55)) this.parked.push(b);
@@ -807,7 +853,8 @@ export class Street {
     return this.city.groundAt(x, z) + (this.city.maskAt(x, z) === 2 ? ROAD_LIFT : 0.014);
   }
 
-  setCar(i, c, dt) {
+  // Where a car stands, tipped to fit the ground.
+  carMatrix(c, dt, lean) {
     const fx = -Math.sin(c.yaw);
     const fz = -Math.cos(c.yaw);
     const ground = (x, z) => this.city.groundAt(x, z);
@@ -817,9 +864,20 @@ export class Street {
     c.pitch = (c.pitch ?? pitch) + (pitch - (c.pitch ?? pitch)) * k;
     c.roll = (c.roll ?? -roll) + (-roll - (c.roll ?? -roll)) * k;
     this.euler ??= new THREE.Euler(0, 0, 0, 'YXZ');
-    const lean = i === 0 ? c.steer * Math.hypot(c.vx, c.vz) * 0.012 : 0;
     this.q.setFromEuler(this.euler.set(c.pitch, c.yaw, c.roll - lean));
-    this.m.compose(this.v.set(c.x, this.height(c.x, c.z), c.z), this.q, this.normal.setScalar(1));
+    return this.m.compose(this.v.set(c.x, this.height(c.x, c.z), c.z), this.q, this.normal.setScalar(1));
+  }
+
+  // Where a person stands, or lies after a fall.
+  personMatrix(p) {
+    this.euler ??= new THREE.Euler(0, 0, 0, 'YXZ');
+    const fall = p.down > 0 ? p.fall * p.fall : 0;
+    this.q.setFromEuler(this.euler.set(fall * 1.5, p.yaw, 0));
+    return this.m.compose(this.v.set(p.x, this.height(p.x, p.z) + fall * 0.014, p.z), this.q, this.normal.setScalar(1));
+  }
+
+  setCar(i, c, dt) {
+    this.carMatrix(c, dt, i === 0 ? c.steer * Math.hypot(c.vx, c.vz) * 0.012 : 0);
     if (i > CARS) {
       this.parkedMesh.setMatrixAt(i - CARS - 1, this.m);
       return;
@@ -845,15 +903,13 @@ export class Street {
     this.parked.forEach((p, i) => (p.live ? this.setCar(CARS + 1 + i, p, dt) : this.parkedMesh.setMatrixAt(i, hidden)));
     this.parkedMesh.count = this.parked.length;
     const person = (i, p, swing, skin) => {
-      this.q.setFromAxisAngle(UP, p.yaw);
-      this.m.compose(this.v.set(p.x, this.height(p.x, p.z), p.z), this.q, this.normal.setScalar(1));
-      this.peopleMesh.setMatrixAt(i, this.m);
+      this.peopleMesh.setMatrixAt(i, this.personMatrix(p));
       // The skin tone travels in the digits after the third decimal place.
       this.gait.setXY(i, p.phase % (Math.PI * 2), Math.floor(swing * 1000) / 1000 + skin / 1000);
     };
     if (this.driving) this.peopleMesh.setMatrixAt(0, hidden);
     else person(0, this.walker, clamp(Math.abs(this.walker.speed) * 2.4, 0, 0.95), 0.3);
-    this.people.forEach((p, i) => (p.live ? person(i + 1, p, p.shy > 0 ? 0.9 : 0.5, p.skin) : this.peopleMesh.setMatrixAt(i + 1, hidden)));
+    this.people.forEach((p, i) => (p.live ? person(i + 1, p, p.down > 0 ? 0 : p.shy > 0 ? 0.9 : 0.5, p.skin) : this.peopleMesh.setMatrixAt(i + 1, hidden)));
     // A soft dark patch under everything that moves.
     let n = 0;
     const blob = (o, wide, long) => {
@@ -862,7 +918,8 @@ export class Street {
       this.blobMesh.setMatrixAt(n++, this.m);
     };
     for (const o of [this.car, ...this.traffic, ...this.parked]) if (o === this.car || o.live) blob(o, 0.3, 0.6);
-    for (const o of this.people) if (o.live) blob(o, 0.085, 0.085);
+    for (const o of this.law.cars) if (o.live) blob(o, 0.3, 0.6);
+    for (const o of [...this.people, ...this.law.officers]) if (o.live && !(o.down > 0)) blob(o, 0.085, 0.085);
     if (!this.driving) blob(this.walker, 0.085, 0.085);
     this.blobMesh.count = n;
     for (const mesh of [this.carMesh, this.lightMesh, this.peopleMesh, this.parkedMesh, this.blobMesh]) mesh.instanceMatrix.needsUpdate = true;
@@ -896,7 +953,18 @@ export class Street {
     this.reach = this.fresh || reach < this.reach ? reach : this.reach + (reach - this.reach) * (1 - Math.exp(-dt * 3));
     camera.position.set(player.x + Math.sin(yaw) * Math.cos(tilt) * this.reach, eye + Math.sin(tilt) * this.reach, player.z + Math.cos(yaw) * Math.cos(tilt) * this.reach);
     camera.position.y = Math.max(camera.position.y, city.groundAt(camera.position.x, camera.position.z) + 0.07);
-    camera.lookAt(this.look.set(player.x, eye + 0.04, player.z));
+    this.look.set(player.x, eye + 0.04, player.z);
+    // Over the shoulder on foot, so the player does not hide what is ahead.
+    const side = this.driving ? 0 : 0.085;
+    const sx = Math.cos(yaw) * side;
+    const sz = -Math.sin(yaw) * side;
+    if (side && !this.solid(camera.position.x + sx * 1.6, camera.position.z + sz * 1.6)) {
+      camera.position.x += sx;
+      camera.position.z += sz;
+      this.look.x += sx;
+      this.look.z += sz;
+    }
+    camera.lookAt(this.look);
     const fov = 58 + Math.min(16, speed * 2.6);
     if (Math.abs(camera.fov - fov) > 0.05) {
       camera.fov = fov;
@@ -928,6 +996,9 @@ export class Street {
     }
     ctx.fillStyle = '#ffd23f';
     for (const t of this.traffic) if (t.live) ctx.fillRect(t.x - 0.45, t.z - 0.45, 0.9, 0.9);
+    ctx.fillStyle = Math.floor(this.law.time * 5) % 2 ? '#ff3b4e' : '#4f8bff';
+    for (const c of this.law.cars) if (c.live) ctx.fillRect(c.x - 0.8, c.z - 0.8, 1.6, 1.6);
+    for (const o of this.law.officers) if (o.live && !o.down) ctx.fillRect(o.x - 0.4, o.z - 0.4, 0.8, 0.8);
     ctx.setTransform(1, 0, 0, 1, size / 2, size / 2);
     ctx.rotate(this.viewYaw - player.yaw);
     ctx.fillStyle = '#4dfff0';
@@ -955,6 +1026,7 @@ export class Street {
     this.updateTraffic(dt);
     this.updatePeople(dt);
     this.settled = this.tick > 60 || this.settled;
+    this.law.update(dt);
     this.place(dt);
     this.updateCamera(dt);
     this.city.closeUp(this.player.x, this.player.z);

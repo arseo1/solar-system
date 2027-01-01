@@ -12,6 +12,7 @@ import { Ship, SHIP_CRUISE, SPACE_EDGE, MAX_ZOOM } from './ship.js';
 import { Lasers } from './lasers.js';
 import { Surface, SURFACES, CEILING } from './surface.js';
 import { Street } from './street.js';
+import { WEAPONS } from './law.js';
 import { Satellites, loadSatellites, locate, TIME_SPEED } from './satellites.js';
 import { partOfDay } from './look.js';
 import { Rain } from './rain.js';
@@ -892,6 +893,8 @@ function toggleRain() {
 function setStreetUi(on) {
   document.body.classList.toggle('street', on);
   radar.hidden = !on;
+  document.getElementById('law').hidden = !on;
+  document.getElementById('hurt').classList.remove('on');
   streetBtn.textContent = on ? '🚀 Back to the ship' : '🚗 Drive here';
   ship.group.visible = ship.dust.visible = !on && ship.active;
 }
@@ -906,7 +909,7 @@ function enterStreet(x, z) {
   sound.setPlace('car');
   setStreetUi(true);
   showHour(true);
-  toast(`You are driving in ${surface.place.name}. The streets, names and building shapes are real; the cars, people, shops and trees are added.`, 8);
+  toast(`You are driving in ${surface.place.name}. The streets, names and building shapes are real; the cars, people, police, shops and trees are added.`, 8);
   return true;
 }
 
@@ -952,6 +955,27 @@ for (const [btn, run] of [[streetBtn, toggleStreet], [timeBtn, changeTime], [rai
 }
 document.getElementById('drive').addEventListener('click', () => flyToPlace(PLACES[0], false, true));
 
+const lawEls = Object.fromEntries(['stars', 'health', 'car-health', 'weapon'].map((id) => [id, document.getElementById(`law-${id}`)]));
+let lawShown = '';
+const hurtEl = document.getElementById('hurt');
+// Stars, health and weapon. The page is touched only when something changed.
+function showLaw(law) {
+  hurtEl.classList.toggle('on', law.unhurt < 0.15 && law.health < 100);
+  const ammo = law.ammo[law.weapon];
+  const fading = law.stars && !law.seen && Math.floor(law.time * 3) % 2;
+  const now = [law.stars, fading, Math.ceil(law.health), Math.ceil(law.carHealth), street.driving, law.weapon, ammo].join();
+  if (now === lawShown) return;
+  lawShown = now;
+  lawEls.stars.textContent = '★'.repeat(law.stars) + '☆'.repeat(5 - law.stars);
+  lawEls.stars.classList.toggle('wanted', law.stars > 0);
+  lawEls.stars.style.opacity = fading ? 0.35 : 1;
+  lawEls.stars.setAttribute('aria-label', `Wanted level ${law.stars} of 5`);
+  lawEls.health.style.width = `${Math.max(0, law.health)}%`;
+  lawEls['car-health'].style.width = `${Math.max(0, law.carHealth)}%`;
+  lawEls['car-health'].closest('label').hidden = !street.driving;
+  lawEls.weapon.textContent = `${law.weapon + 1} · ${WEAPONS[law.weapon].name}${Number.isFinite(ammo) ? ` · ${ammo}` : ''}`;
+}
+
 function updateStreet(dt) {
   const hit = street.update(dt);
   street.shadows(renderer);
@@ -960,6 +984,17 @@ function updateStreet(dt) {
     if (!reducedMotion) shake = Math.min(0.8, hit * 0.2);
   }
   if (street.note) toast(street.note);
+  const { law } = street;
+  if (law.message) {
+    toast(law.message, 5);
+    law.message = '';
+    sound.setPlace(street.driving ? 'car' : 'foot');
+  }
+  if (law.shake) {
+    if (!reducedMotion) shake = Math.max(shake, law.shake);
+    law.shake = 0;
+  }
+  showLaw(law);
   hudSpeed.textContent = `${street.kmh} km/h`;
   hudStreet.textContent = street.name || '–';
   const { x, z } = street.player;
@@ -1464,6 +1499,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyN') toggleRain();
     if (street.on && e.code === 'KeyR') toggleRadio();
     if (street.on && e.code === 'KeyH') street.horn();
+    if (street.on && /^Digit[1-4]$/.test(e.code)) toast(street.law.choose(Number(e.code.at(-1)) - 1), 1.5);
     if (street.on && e.code === 'KeyG') {
       toast(street.swap(), 6);
       sound.setPlace(street.driving ? 'car' : 'foot');
