@@ -895,6 +895,8 @@ function setStreetUi(on) {
   radar.hidden = !on;
   document.getElementById('law').hidden = !on;
   document.getElementById('hurt').classList.remove('on');
+  document.getElementById('sight').hidden = true;
+  renderer.domElement.style.cursor = 'default';
   streetBtn.textContent = on ? '🚀 Back to the ship' : '🚗 Drive here';
   ship.group.visible = ship.dust.visible = !on && ship.active;
 }
@@ -958,8 +960,13 @@ document.getElementById('drive').addEventListener('click', () => flyToPlace(PLAC
 const lawEls = Object.fromEntries(['stars', 'health', 'car-health', 'weapon'].map((id) => [id, document.getElementById(`law-${id}`)]));
 let lawShown = '';
 const hurtEl = document.getElementById('hurt');
+const sightEl = document.getElementById('sight');
 // Stars, health and weapon. The page is touched only when something changed.
 function showLaw(law) {
+  const { aiming } = street;
+  sightEl.hidden = !aiming;
+  sightEl.classList.toggle('on-target', Boolean(law.sighted));
+  canvasEl.style.cursor = aiming ? 'none' : law.weapon ? 'crosshair' : 'default';
   hurtEl.classList.toggle('on', law.unhurt < 0.15 && law.health < 100);
   const ammo = law.ammo[law.weapon];
   const fading = law.stars && !law.seen && Math.floor(law.time * 3) % 2;

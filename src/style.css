@@ -911,3 +911,31 @@ body:not([data-mode='surface']) .city-only {
   opacity: 1;
   transition: none;
 }
+
+/* Sight in the middle of the screen while aiming */
+#sight {
+  --c: #fff;
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  pointer-events: none;
+  filter: drop-shadow(0 0 1px #000);
+  background:
+    linear-gradient(var(--c), var(--c)) center / 3px 3px no-repeat,
+    linear-gradient(var(--c), var(--c)) left / 10px 2px no-repeat,
+    linear-gradient(var(--c), var(--c)) right / 10px 2px no-repeat,
+    linear-gradient(var(--c), var(--c)) top / 2px 10px no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom / 2px 10px no-repeat;
+}
+
+#sight.on-target {
+  --c: #ff3b3b;
+}
+
+#sight[hidden] {
+  display: none;
+}

@@ -245,24 +245,62 @@ export class Street {
     this.q = new THREE.Quaternion();
     this.normal = new THREE.Vector3();
     this.orbit = { yaw: 0, pitch: 0, idle: 9 };
-    let drag = null;
+    this.aiming = false; // right button held
+    this.trigger = false; // left button held with a weapon out
+    this.aimed = 0; // 0 to 1: how far the camera has moved into the aiming position
+    this.cursor = { x: 0, y: 0 }; // -1 to 1 across the screen
+    this.canvas = canvas;
+    let drag = false;
     let moved = 0;
-    canvas.addEventListener('pointerdown', (e) => {
-      drag = [e.clientX, e.clientY];
+    // Mouse events, because pointer events do not report a second button pressed during the first.
+    canvas.addEventListener('mousedown', (e) => {
+      if (!this.on) return;
+      if (e.button === 2) this.aim();
+      if (e.button !== 0) return;
+      if (this.law.weapon) this.trigger = this.law.click = true;
+      else drag = true;
       moved = 0;
     });
-    window.addEventListener('pointerup', () => {
-      if (drag && moved < 6 && this.on) this.law.click = true; // a click shoots, a drag looks around
-      drag = null;
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 2) this.lower();
+      if (e.button !== 0) return;
+      if (drag && moved < 6 && this.on) this.law.click = true; // a click punches, a drag looks around
+      drag = this.trigger = false;
     });
-    window.addEventListener('pointermove', (e) => {
-      if (!drag || !this.on) return;
-      moved += Math.abs(e.clientX - drag[0]) + Math.abs(e.clientY - drag[1]);
-      this.orbit.yaw -= (e.clientX - drag[0]) * 0.006;
-      this.orbit.pitch = clamp(this.orbit.pitch + (e.clientY - drag[1]) * 0.004, -0.25, 1);
+    window.addEventListener('mousemove', (e) => {
+      if (!this.on) return;
+      this.cursor.x = (e.clientX / window.innerWidth) * 2 - 1;
+      this.cursor.y = 1 - (e.clientY / window.innerHeight) * 2;
+      if (!this.aiming && !drag) return;
+      moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+      const turn = this.aiming ? 0.0024 : 0.006;
+      this.orbit.yaw -= e.movementX * turn;
+      this.orbit.pitch = clamp(this.orbit.pitch + e.movementY * turn * 0.7, this.aiming ? -0.95 : -0.25, 1);
       this.orbit.idle = 0;
-      drag = [e.clientX, e.clientY];
     });
+    window.addEventListener('contextmenu', (e) => this.on && e.preventDefault());
+    window.addEventListener('blur', () => {
+      drag = this.trigger = false;
+      this.lower();
+    });
+  }
+
+  // Aims with the mouse. The pointer is locked, so it cannot run into the edge of the screen.
+  aim() {
+    if (!this.law.weapon) {
+      this.law.message = 'You have no weapon out. Press 2, 3 or 4 to take one.';
+      return;
+    }
+    this.aiming = true;
+    this.orbit.pitch = this.driving ? -0.22 : -0.13; // about level
+    this.canvas.requestPointerLock?.()?.catch?.(() => {}); // without the lock it still works
+  }
+
+  lower() {
+    if (!this.aiming) return;
+    this.aiming = false;
+    this.orbit.pitch = Math.max(-0.1, this.orbit.pitch);
+    if (document.pointerLockElement) document.exitPointerLock();
   }
 
   // Models are made on the first visit and reused in every city.
@@ -357,6 +395,7 @@ export class Street {
     this.people = Array.from({ length: PEOPLE }, () => ({ live: false, phase: Math.random() * 6, skin: Math.floor(Math.random() * 9) / 10, colour: pick(SHIRTS) }));
     this.peopleMesh.setColorAt(0, new THREE.Color('#38e0d0'));
     this.recolour();
+    this.law.weapon = 0;
     this.law.reset();
     this.planted = null;
     this.parked = [];
@@ -376,6 +415,8 @@ export class Street {
 
   stop() {
     if (!this.on) return;
+    this.lower();
+    this.trigger = false;
     this.on = false;
     this.group.removeFromParent();
     this.city.setStreetLevel(false);
@@ -431,7 +472,7 @@ export class Street {
         car.vx = car.vz = 0;
         this.driving = false;
         this.sound.door();
-        return 'You are on foot. Shift runs, Space or a click shoots, 1 to 4 change weapon. Press G beside any car to drive it.';
+        return 'You are on foot. Shift runs. Press 2, 3 or 4 for a weapon, hold right click to aim, left click to fire. G takes any car beside you.';
       }
       return 'There is no room to get out here.';
     }
@@ -450,7 +491,7 @@ export class Street {
     car.vx = car.vz = 0;
     this.driving = true;
     this.sound.door();
-    return 'Driving. Space is the handbrake, X shoots, H is the horn, G gets you out.';
+    return 'Driving. Space is the handbrake, H is the horn, G gets you out.';
   }
 
   horn() {
@@ -749,18 +790,21 @@ export class Street {
   updateWalker(dt) {
     const { walker: w, ship, city } = this;
     const go = ship.axis(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']);
-    w.yaw += ship.axis(['KeyA', 'ArrowLeft'], ['KeyD', 'ArrowRight']) * 2.6 * dt;
+    const turn = ship.axis(['KeyA', 'ArrowLeft'], ['KeyD', 'ArrowRight']);
+    // While aiming, the mouse turns the player and these keys step sideways.
+    if (!this.aiming) w.yaw += turn * 2.6 * dt;
+    const step = (this.aiming ? turn : 0) * 0.18 * dt;
     const fast = ship.keys.has('ShiftLeft') || ship.keys.has('ShiftRight');
     const target = go > 0 ? (fast ? 0.62 : 0.2) : go < 0 ? -0.13 : 0;
     w.speed += (target - w.speed) * (1 - Math.exp(-dt * 9));
-    const x = w.x - Math.sin(w.yaw) * w.speed * dt;
-    const z = w.z - Math.cos(w.yaw) * w.speed * dt;
+    const x = w.x - Math.sin(w.yaw) * w.speed * dt - Math.cos(w.yaw) * step;
+    const z = w.z - Math.cos(w.yaw) * w.speed * dt + Math.sin(w.yaw) * step;
     const closed = (a, b) => (this.solid(a, b) && !this.solid(w.x, w.z)) || (city.isWater(a, b) && city.maskAt(a, b) !== 2) || Math.hypot(a - this.car.x, b - this.car.z) < 0.12;
     if (!closed(x, w.z)) w.x = x;
     if (!closed(w.x, z)) w.z = z;
-    const step = Math.floor(w.phase / Math.PI);
-    w.phase += Math.abs(w.speed) * dt * (fast ? 24 : 48);
-    if (Math.floor(w.phase / Math.PI) !== step) this.sound.step();
+    const stride = Math.floor(w.phase / Math.PI);
+    w.phase += (Math.abs(w.speed) * dt + Math.abs(step)) * (fast ? 24 : 48);
+    if (Math.floor(w.phase / Math.PI) !== stride) this.sound.step();
     this.sound.motor(0, false);
     this.sound.skid(0);
   }
@@ -930,14 +974,21 @@ export class Street {
     const { camera, player, orbit, ship, city } = this;
     ship.zoom += (ship.zoomTarget - ship.zoom) * (1 - Math.exp(-dt * 6));
     orbit.idle += dt;
-    if (orbit.idle > 1.5 && this.kmh > 3) {
+    this.aimed += ((this.aiming ? 1 : 0) - this.aimed) * (1 - Math.exp(-dt * 12));
+    if (this.aiming && !this.driving) {
+      // The player turns with the mouse.
+      player.yaw = this.viewYaw = this.viewYaw + orbit.yaw;
+      orbit.yaw = 0;
+    }
+    if (!this.aiming && orbit.idle > 1.5 && this.kmh > 3) {
       orbit.yaw *= Math.exp(-dt * 2.5);
       orbit.pitch *= Math.exp(-dt * 2.5);
     }
     this.viewYaw = this.fresh ? player.yaw : turnTo(this.viewYaw, player.yaw, 1 - Math.exp(-dt * (this.driving ? 4.5 : 8)));
     const speed = this.driving ? Math.hypot(this.car.vx, this.car.vz) : 0;
-    const back = (this.driving ? 0.98 + speed * 0.05 : 0.5) * ship.zoom;
-    const tilt = clamp((this.driving ? 0.27 : 0.17) + orbit.pitch + (ship.zoom - 1) * 0.05, 0.03, 1.35);
+    const back = (this.driving ? 0.98 + speed * 0.05 : 0.5) * ship.zoom * (1 - this.aimed * 0.25);
+    const slope = (this.driving ? 0.27 : 0.17) + orbit.pitch + (ship.zoom - 1) * 0.05;
+    const tilt = clamp(slope, 0.03, 1.35);
     const yaw = this.viewYaw + orbit.yaw;
     const eye = this.height(player.x, player.z) + (this.driving ? 0.13 : 0.15);
     // Never let a building come between the camera and the player.
@@ -955,7 +1006,7 @@ export class Street {
     camera.position.y = Math.max(camera.position.y, city.groundAt(camera.position.x, camera.position.z) + 0.07);
     this.look.set(player.x, eye + 0.04, player.z);
     // Over the shoulder on foot, so the player does not hide what is ahead.
-    const side = this.driving ? 0 : 0.085;
+    const side = this.driving ? 0.16 * this.aimed : 0.085;
     const sx = Math.cos(yaw) * side;
     const sz = -Math.sin(yaw) * side;
     if (side && !this.solid(camera.position.x + sx * 1.6, camera.position.z + sz * 1.6)) {
@@ -964,8 +1015,11 @@ export class Street {
       this.look.x += sx;
       this.look.z += sz;
     }
-    camera.lookAt(this.look);
-    const fov = 58 + Math.min(16, speed * 2.6);
+    // Aiming looks straight along the mouse direction, which can also be up at the roofs.
+    const flat = Math.cos(slope);
+    this.v.set(-Math.sin(yaw) * flat, -Math.sin(slope), -Math.cos(yaw) * flat).multiplyScalar(this.reach).add(camera.position);
+    camera.lookAt(this.look.lerp(this.v, this.aimed));
+    const fov = (58 + Math.min(16, speed * 2.6)) * (1 - this.aimed * 0.25);
     if (Math.abs(camera.fov - fov) > 0.05) {
       camera.fov = fov;
       camera.updateProjectionMatrix();

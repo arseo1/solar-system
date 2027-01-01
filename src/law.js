@@ -5,7 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // range in units (10 m), pause between shots in seconds
 export const WEAPONS = [
-  { name: 'Fists', range: 0.24, damage: 40, pause: 0.45, ammo: Infinity },
+  { name: 'No weapon', range: 0.24, damage: 40, pause: 0.45, ammo: Infinity },
   { name: 'Pistol', range: 13, damage: 42, pause: 0.34, ammo: Infinity, sound: 1 },
   { name: 'Machine gun', range: 15, damage: 20, pause: 0.09, ammo: 240, sound: 0.7 },
   { name: 'Rockets', range: 30, damage: 0, pause: 1.1, ammo: 10, sound: 1.4 },
@@ -118,13 +118,6 @@ export class Law {
     this.sparkMesh = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ map: this.street.dot, size: 0.11, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.sparkMesh.frustumCulled = false;
     this.rocketMesh = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.07, 8).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(2, 1.2, 0.5) }));
-    // Shows who the next shot will hit
-    this.mark = new THREE.Mesh(
-      new THREE.RingGeometry(0.03, 0.037, 24),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(2, 0.25, 0.2), transparent: true, depthTest: false, side: THREE.DoubleSide })
-    );
-    this.mark.renderOrder = 5;
-
     // Blood in the air and on the ground
     const dropGeo = new THREE.BufferGeometry();
     dropGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(DROPS * 3).fill(-999), 3));
@@ -150,7 +143,7 @@ export class Law {
       new THREE.MeshBasicMaterial({ color: 0xcfe0ff, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })
     );
     this.heli.add(new THREE.Mesh(hull, metal), this.rotor);
-    group.add(this.trail, this.sparkMesh, this.rocketMesh, this.mark, this.heli, this.ray);
+    group.add(this.trail, this.sparkMesh, this.rocketMesh, this.heli, this.ray);
   }
 
   reset() {
@@ -161,7 +154,7 @@ export class Law {
     this.hiding = 0; // seconds since the police last saw the player
     this.unhurt = 0;
     this.arrest = 0;
-    this.weapon = this.weapon ?? 1;
+    this.weapon = this.weapon ?? 0;
     this.ammo = WEAPONS.map((w) => w.ammo);
     this.wait = 0;
     this.time = 0;
@@ -175,14 +168,16 @@ export class Law {
     this.stains = Array.from({ length: STAINS }, () => ({ age: STAIN_LIFE }));
     this.nextStain = 0;
     this.rocket = null;
-    this.target = null;
+    this.sighted = null;
     this.wrecks = [];
-    this.heli.visible = this.ray.visible = this.rocketMesh.visible = this.mark.visible = false;
+    this.heli.visible = this.ray.visible = this.rocketMesh.visible = false;
     this.message = '';
   }
 
   choose(i) {
     this.weapon = i;
+    this.street.trigger = false;
+    if (!i) this.street.lower();
     this.street.sound.door();
     return WEAPONS[i].name;
   }
@@ -250,7 +245,7 @@ export class Law {
     for (const c of this.street.parked) if (c.live && !c.burnt) yield [c, 'car', 0.15];
   }
 
-  // Aim help: the best target near the middle of the view.
+  // Aim help for the keyboard and fists: the best target near the middle of the view.
   findTarget(range) {
     const from = this.street.player;
     const yaw = this.street.viewYaw + this.street.orbit.yaw;
@@ -273,7 +268,48 @@ export class Law {
     return best;
   }
 
-  fire() {
+  // How far something flies from a to b before it meets a building or the ground, 0 to 1.
+  flight(a, b) {
+    const { street } = this;
+    const length = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    for (let d = 0.1; d < length; d += 0.1) {
+      const k = d / length;
+      const x = a.x + (b.x - a.x) * k;
+      const y = a.y + (b.y - a.y) * k;
+      const z = a.z + (b.z - a.z) * k;
+      if (y < street.height(x, z) || (street.solid(x, z) && y < street.city.roofAt(x, z))) return k;
+    }
+    return 1;
+  }
+
+  // What the mouse points at: { x, y, z, o, kind }. While aiming that is the middle of the screen.
+  underSight(range) {
+    const { street } = this;
+    const { camera, player } = street;
+    const eye = camera.position;
+    const way = this.v.set(street.aiming ? 0 : street.cursor.x, street.aiming ? 0 : street.cursor.y, 0.5).unproject(camera).sub(eye).normalize();
+    // Start level with the player, so nothing between them and the camera counts.
+    const skip = Math.max(0, (player.x - eye.x) * way.x + (player.z - eye.z) * way.z);
+    const start = { x: eye.x + way.x * skip, y: eye.y + way.y * skip, z: eye.z + way.z * skip };
+    const end = { x: start.x + way.x * range, y: start.y + way.y * range, z: start.z + way.z * range };
+    let reach = range * this.flight(start, end);
+    let best = null;
+    for (const [o, kind, size] of this.targets()) {
+      const dx = o.x - start.x;
+      const dy = street.height(o.x, o.z) + (kind === 'car' ? 0.07 : 0.09) - start.y;
+      const dz = o.z - start.z;
+      const t = dx * way.x + dy * way.y + dz * way.z;
+      if (t < 0 || t > reach + 0.1) continue;
+      const slack = 0.008 + t * 0.004; // a little forgiveness far away
+      if (Math.hypot(dx - way.x * t, dz - way.z * t) > size + slack || Math.abs(dy - way.y * t) > 0.085 + slack) continue;
+      reach = t;
+      best = { o, kind };
+    }
+    return { x: start.x + way.x * reach, y: start.y + way.y * reach, z: start.z + way.z * reach, ...best };
+  }
+
+  // `help` picks a target near the middle of the view, for firing with the keyboard.
+  fire(help) {
     const { street } = this;
     const w = WEAPONS[this.weapon];
     if (this.wait > 0 || this.health <= 0) return;
@@ -285,45 +321,53 @@ export class Law {
     if (!this.weapon && street.driving) return;
     this.wait = w.pause;
     this.ammo[this.weapon]--;
+    const from = street.player;
     const yaw = street.viewYaw + street.orbit.yaw;
-    if (!street.driving) {
-      // Turn to face the way the camera looks.
+    const height = street.height(from.x, from.z) + (street.driving ? 0.15 : 0.115);
+    if (!this.weapon) {
       street.walker.yaw = street.viewYaw = yaw;
       street.orbit.yaw = 0;
-    }
-    const from = street.player;
-    const aim = this.target;
-    const dx = aim ? aim.o.x - from.x : -Math.sin(yaw);
-    const dz = aim ? aim.o.z - from.z : -Math.cos(yaw);
-    const length = Math.hypot(dx, dz) || 1;
-    const hx = dx / length;
-    const hz = dz / length;
-    const height = street.height(from.x, from.z) + (street.driving ? 0.15 : 0.115);
-
-    if (!this.weapon) {
-      street.sound.punch(Boolean(aim));
-      if (aim) this.strike(aim, w.damage);
+      const near = this.findTarget(w.range);
+      street.sound.punch(Boolean(near));
+      if (near) this.strike(near, w.damage);
       return;
+    }
+    let to;
+    if (help) {
+      const near = this.findTarget(w.range);
+      to = near
+        ? { ...near, x: near.o.x, y: street.height(near.o.x, near.o.z) + 0.09, z: near.o.z }
+        : { x: from.x - Math.sin(yaw) * w.range, y: height, z: from.z - Math.cos(yaw) * w.range };
+    } else to = this.underSight(w.range);
+
+    const length = Math.hypot(to.x - from.x, to.y - height, to.z - from.z) || 1;
+    const hx = (to.x - from.x) / length;
+    const hy = (to.y - height) / length;
+    const hz = (to.z - from.z) / length;
+    if (!street.driving && !street.aiming) {
+      // The player turns to face the shot while the camera stays where it is.
+      const facing = yawOf(hx, hz);
+      street.orbit.yaw = yaw - facing;
+      street.orbit.idle = 0;
+      street.walker.yaw = street.viewYaw = facing;
     }
     street.sound.gun(this.weapon, 0);
     this.scare(from, 7);
-    this.spark(from.x + hx * 0.13, height, from.z + hz * 0.13, 3, 0.25, [2.4, 1.6, 0.7]);
+    this.spark(from.x + hx * 0.13, height + hy * 0.13, from.z + hz * 0.13, 3, 0.25, [2.4, 1.6, 0.7]);
     if (this.weapon === 3) {
-      this.rocket = { x: from.x + hx * 0.2, y: height, z: from.z + hz * 0.2, hx, hz, left: w.range };
+      this.rocket = { x: from.x + hx * 0.2, y: height + hy * 0.2, z: from.z + hz * 0.2, hx, hy, hz, left: w.range };
       return;
     }
-    // Bullets stop at the first wall.
-    let reach = aim ? length : w.range;
-    if (!aim) for (let d = 0.15; d < w.range; d += 0.12) if (street.solid(from.x + hx * d, from.z + hz * d)) {
-      reach = d;
-      break;
-    }
-    const end = { x: from.x + hx * reach, z: from.z + hz * reach };
-    const y = aim ? street.height(end.x, end.z) + 0.09 : height;
-    this.tracers.push({ a: [from.x + hx * 0.12, height, from.z + hz * 0.12], b: [end.x, y, end.z], life: 0.06 });
-    this.spark(end.x, y, end.z, 4, 0.5, [1.8, 1.3, 0.6]);
+    // The gun is beside the camera, so a corner can still be in the way of the bullet.
+    const muzzle = { x: from.x, y: height, z: from.z };
+    const part = this.flight(muzzle, to);
+    const aim = to.o && part * length > length - 0.15 ? to : null;
+    const reach = part * length;
+    const end = [from.x + hx * reach, height + hy * reach, from.z + hz * reach];
+    this.tracers.push({ a: [from.x + hx * 0.12, height + hy * 0.12, from.z + hz * 0.12], b: end, life: 0.06 });
+    this.spark(...end, 4, 0.5, [1.8, 1.3, 0.6]);
     if (aim) this.strike(aim, w.damage);
-    else if (reach < w.range) street.sound.ricochet(reach);
+    else if (reach < w.range - 0.2) street.sound.ricochet(reach);
     if (this.trouble < 1 && !aim && street.people.some((p) => p.live && p.x !== undefined && far(p, from) < 4)) this.crime(0.12); // shooting near people
   }
 
@@ -389,15 +433,16 @@ export class Law {
     for (const t of this.street.traffic) if (t.live && t.x !== undefined && far(t, at) < reach) t.hurry = 5;
   }
 
-  explode(x, z, car) {
+  explode(x, z, car, height = 0) {
     const { street } = this;
-    const y = street.height(x, z) + 0.08;
+    const y = Math.max(street.height(x, z) + 0.08, height);
+    const aloft = y - street.height(x, z) > 0.8; // high on a wall: nobody below is hurt
     street.sound.blast(far({ x, z }, street.player));
     this.spark(x, y, z, 70, 1.5, [2.6, 1.2, 0.35]);
     this.spark(x, y, z, 26, 0.6, [0.5, 0.45, 0.42], 2.2);
     this.shake = Math.max(this.shake ?? 0, clamp(1.4 - far({ x, z }, street.player) * 0.12, 0, 1));
     if (car) this.burn(car);
-    const near = (o, r) => o !== car && far(o, { x, z }) < r;
+    const near = (o, r) => !aloft && o !== car && far(o, { x, z }) < r;
     for (const [o, kind] of [...this.targets()]) {
       if (!near(o, kind === 'car' ? 0.75 : 1)) continue;
       if (kind === 'car') {
@@ -407,7 +452,7 @@ export class Law {
     }
     this.crime(1.5);
     const d = far(street.player, { x, z });
-    if (d < 1) {
+    if (d < 1 && !aloft) {
       if (street.driving) this.carHealth -= 70 * (1 - d);
       else this.hurt(85 * (1 - d * 0.7));
     }
@@ -697,8 +742,9 @@ export class Law {
     this.hitClock = Math.max(0, (this.hitClock ?? 0) - dt);
     this.unhurt += dt;
     if (this.unhurt > 6 && this.health < 100) this.health = Math.min(100, this.health + dt * 6);
-    this.target = this.findTarget(WEAPONS[this.weapon].range);
-    if (ship.keys.has('KeyX') || (!street.driving && ship.keys.has('Space')) || this.click) this.fire();
+    this.sighted = this.weapon ? this.underSight(WEAPONS[this.weapon].range).o : null;
+    if (street.trigger || this.click) this.fire(false);
+    else if (ship.keys.has('KeyX') || (!street.driving && ship.keys.has('Space'))) this.fire(!street.aiming);
     this.click = false;
 
     for (const p of street.people) {
@@ -723,13 +769,14 @@ export class Law {
       for (let s = 0; s < 4 && this.rocket; s++) {
         const go = (9 * dt) / 4;
         r.x += r.hx * go;
+        r.y += r.hy * go;
         r.z += r.hz * go;
         r.left -= go;
-        let hit = r.left <= 0 || street.solid(r.x, r.z);
-        for (const [o, , size] of this.targets()) if (far(o, r) < size + 0.06) hit = true;
+        let hit = r.left <= 0 || r.y < street.height(r.x, r.z) || (street.solid(r.x, r.z) && r.y < street.city.roofAt(r.x, r.z));
+        for (const [o, , size] of this.targets()) if (far(o, r) < size + 0.06 && Math.abs(r.y - street.height(o.x, o.z) - 0.08) < 0.16) hit = true;
         if (hit) {
           this.rocket = null;
-          this.explode(r.x, r.z, null);
+          this.explode(r.x, r.z, null, r.y);
         }
       }
       this.spark(r.x, r.y, r.z, 1, 0.1, [1.2, 0.7, 0.35], 0.6);
@@ -783,7 +830,8 @@ export class Law {
       g.visible = i === this.weapon && !street.driving;
       if (!g.visible) return;
       g.position.set(w.x + Math.cos(w.yaw) * 0.027, street.height(w.x, w.z) + 0.127, w.z - Math.sin(w.yaw) * 0.027);
-      g.rotation.set(this.wait > WEAPONS[i].pause - 0.05 ? 0.12 : 0, w.yaw, 0, 'YXZ');
+      const lift = street.aiming ? -(0.17 + street.orbit.pitch) : 0;
+      g.rotation.set(lift + (this.wait > WEAPONS[i].pause - 0.05 ? 0.12 : 0), w.yaw, 0, 'YXZ');
     });
 
     const line = this.trail.geometry.attributes.position;
@@ -845,13 +893,6 @@ export class Law {
     if (this.rocket) {
       this.rocketMesh.position.set(this.rocket.x, this.rocket.y, this.rocket.z);
       this.rocketMesh.rotation.y = yawOf(this.rocket.hx, this.rocket.hz);
-    }
-    const t = this.target?.o;
-    this.mark.visible = Boolean(t) && !(street.driving && !this.weapon);
-    if (this.mark.visible) {
-      this.mark.position.set(t.x, street.height(t.x, t.z) + 0.1, t.z);
-      this.mark.quaternion.copy(street.camera.quaternion);
-      this.mark.scale.setScalar((this.target.kind === 'car' ? 2 : 1) * Math.max(0.8, far(t, street.player) * 0.28));
     }
     const nearest = Math.min(99, ...this.cars.filter((c) => c.live).map((c) => far(c, street.player)));
     // Nothing is drawn for things that are not there.
